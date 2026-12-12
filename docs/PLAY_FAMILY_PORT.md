@@ -483,6 +483,17 @@ Its extracted payload matches the compiled image. In QEMU with the new
 to update after the delay while LPI2C1 NACKs and LPI2C2 remains available;
 the survey shows `R0 00/B9`, `I2C 00040102`, and `M 0/0/0/0`.
 
+The subsequent physical Play+ survey narrowed the left-bus failure to an
+I2C1 transmit FIFO that queued three commands without completing STOP.
+Disassembly of the stock bus wrapper then showed that board setup's SCL mux
+value `0x02` is preliminary: the wrapper changes it to `0x12` (ALT2 plus
+SION), and also replaces MCCR0 with `0x0204020b`. RT Play's wrapper does the
+same. With those final stock values, the physical Play+ displayed
+`R1 B9/B9 E0`, `I2C 00000000`, and 110 received events. The raw-register
+survey consumed pad events and hid their names, so it did not test Moth's
+pad actions. Normal Moth built with the corrected SDK passed PlayEmu's full
+project/control/audio integration gate; its physical pad test is pending.
+
 Polyend's [Play emergency-update instructions](https://backstage.polyend.com/t/how-do-i-perform-the-emergency-flashing-procedure-with-polyend-play/284)
 say to put a `.ppf` in the SD card's `/Firmware` folder, hold the recessed
 rear reset button while powering on, and let the device install a firmware
