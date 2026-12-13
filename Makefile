@@ -605,6 +605,11 @@ $(B)/test_dsp_lut: tests/test_dsp_lut.c engine/dsp_lut.c engine/dsp_lut.h engine
 	$(HOSTCC) $(filter-out -fsingle-precision-constant -Wdouble-promotion,$(HOST_CFLAGS)) $(filter %.c,$^) -lm -o $@
 
 
+# Host PROJECTS fixtures do not link the board SD service.
+$(B)/test_buttons $(B)/test_sample_pages $(B)/test_ui_project $(B)/rect_sweep \
+$(B)/test_ui_ab $(B)/test_page_nav_real: tests/project_sd_stub.c
+$(B)/test_ui_project: HOST_CFLAGS += -Isdk/libplay/include
+
 dead-ui:
 	bash tests/check_dead_ui.sh
 

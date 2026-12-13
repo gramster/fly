@@ -159,8 +159,25 @@ void u3_apply_undo_redo(int is_redo)
 }
 
 /* Board/app functions that are not under test. */
-uint32_t hal_millis(void) { return 1000u; }
-int hal_sd_ready(void) { return 0; }
+enum { TEST_POWER = 254 };
+static uint32_t now_ms = 1000u;
+static int sd_ready, sync_result, sync_calls, amp_off, power_calls;
+uint32_t hal_millis(void) { return now_ms; }
+int hal_sd_ready(void) { return sd_ready; }
+int hal_power_button_id(void) { return TEST_POWER; }
+int fat32_sync(fat32_t *fs)
+{
+    CHECK(fs == &g_fs && !amp_off, "sync project card before muting");
+    sync_calls++;
+    return sync_result;
+}
+void hal_audio_amp(int on) { amp_off = !on; }
+int hal_power_off(void)
+{
+    CHECK(amp_off, "mute before shutdown");
+    power_calls++;
+    return 0;
+}
 int hal_sd_read_block(uint32_t lba, void *buf) { (void)lba; (void)buf; return -1; }
 uint32_t hal_build_id = 0u;
 int hal_keypad_poll(void) { return 0; }
@@ -188,6 +205,7 @@ void push_param(int track, int id, float v) { (void)track; (void)id; (void)v; }
 void load_demo(void) {}
 int load_project_runtime(void) { return 0; }
 void u1_apply_track_audibility(void) {}
+void u1_apply_track_audibility_one(int track) { (void)track; }
 void u1_commit_staged_mutes(void) {}
 void u1_release_all_held_pads(void) {}
 void u1_sync_project_state(void) {}
@@ -1092,6 +1110,26 @@ static void test_filter_keyboard(void)
           led[7][15] == 0x11, "FILTER lights the keyboard rows only");
 }
 
+static void test_power_gesture(void)
+{
+    g_sd_mount_result = 0;
+    sd_ready = 1;
+    press(TEST_POWER, 1);
+    now_ms += 999;
+    press(TEST_POWER, 0);
+    CHECK(!sync_calls && !amp_off && !power_calls, "short power tap ignored");
+    sync_result = -1;
+    press(TEST_POWER, 1);
+    now_ms += 1000;
+    press(TEST_POWER, 0);
+    CHECK(sync_calls == 1 && !amp_off && !power_calls, "failed sync blocks shutdown");
+    sync_result = 0;
+    press(TEST_POWER, 1);
+    now_ms += 1000;
+    press(TEST_POWER, 0);
+    CHECK(sync_calls == 2 && amp_off && power_calls == 1, "power retry after sync");
+}
+
 int main(void)
 {
     test_shift_view_never_clears();
@@ -1110,6 +1148,7 @@ int main(void)
     test_project_confirm_next_prev();
     test_stop_keeps_generator();
     test_carousel_gen_ensures_clip();
+    test_power_gesture();
     if (s_fails) {
         printf("test_buttons: %d failures\n", s_fails);
         return 1;
