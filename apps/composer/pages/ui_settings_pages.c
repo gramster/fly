@@ -12,6 +12,10 @@
 
 #include "midi_io.h"
 #include "seq/harmony/scales.h"
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+#include "hal_cpu.h"
+#include "hal_time_imx.h"
+#endif
 #if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
 #include "play_hal.h"
 #include "hal_sai_imx.h"
@@ -416,6 +420,18 @@ static __attribute__((noinline)) void row_value(const ui_ctx_t *c,
 static void system_info_draw(ui_ctx_t *c)
 {
     const ui_theme_t *t = ui_mode_theme_bt(c);
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+    /* CPU is the timing rate in MHz. RAW is the independent GPT estimate. */
+    char cpu[48];
+    unsigned mhz = (unsigned)hal_cpu_cycles_per_us();
+    unsigned raw = (unsigned)hal_time_imx_raw_cycles_per_us();
+    unsigned cfg = (hal_time_imx_configured_hz() + 500000u) / 1000000u;
+    if (mhz && cfg) ui_snprintf(cpu, sizeof cpu, "CPU %u MHz  RAW %u  CFG %u  %s",
+                                mhz, raw, cfg, hal_time_imx_reference());
+    else if (mhz) ui_snprintf(cpu, sizeof cpu, "CPU %u MHz  RAW %u  CFG --  %s",
+                              mhz, raw, hal_time_imx_reference());
+    else ui_snprintf(cpu, sizeof cpu, "CPU --");
+#endif
 #if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
     char line[64];
     hal_sai_imx_status_t sai;
@@ -469,6 +485,7 @@ static void system_info_draw(ui_ctx_t *c)
                 (unsigned)cmd_ring_pending(&g_seq_cmd),
                 (unsigned)engine_active_voices(&g_engine));
     gfx_text(c->dl, UI_MODE_X, 206, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+    gfx_text(c->dl, UI_MODE_X, 223, UI_FONT_BT_9, t->ink, cpu, UI_ROLE_INK);
 #else
     char val[24];
 
@@ -485,6 +502,9 @@ static void system_info_draw(ui_ctx_t *c)
                  s_system_info[i].label, UI_ROLE_GREY);
         gfx_text(c->dl, x, y + 12, UI_FONT_BT_11, t->ink, val, UI_ROLE_INK);
     }
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+    gfx_text(c->dl, UI_MODE_X, 202, UI_FONT_BT_11, t->ink, cpu, UI_ROLE_INK);
+#endif
 #endif
 }
 
