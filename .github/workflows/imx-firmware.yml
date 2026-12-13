@@ -1,4 +1,4 @@
-name: i.MX firmware
+name: Moth firmware
 on:
   workflow_dispatch:
   push:
@@ -32,7 +32,7 @@ jobs:
           echo '463df9665c246fa13bab2102115bbf83440661b6eb70b44f3dfd4712ca30037a  arm.tar.xz' | sha256sum -c -
           tar -xf arm.tar.xz
           echo "$PWD/$name/bin" >> "$GITHUB_PATH"
-      - name: Test SDK and build both firmware applications
+      - name: Test SDK and build K66, RT and Play+
         run: |
           make -C sdk m7-image-test keypad-partial-test
           cc -O2 -DPLAY=1 -ffp-contract=off -Iengine -I. -ffunction-sections -fdata-sections \
@@ -40,22 +40,18 @@ jobs:
             -Wl,--gc-sections -lm -o "$RUNNER_TEMP/test-wt"
           "$RUNNER_TEMP/test-wt"
           sh tools/build_imx_kit.sh
-      - name: Verify and archive the Moth-only kit
-        working-directory: build/moth-imx
+          python3 tests/test_moth_bundle.py
+      - name: Archive verified Moth updates
+        working-directory: build/moth-firmware
         run: |
-          if find . -type f \( -iname '*.ppf' -o -iname '*.ptf' \) -print -quit | grep -q .; then
-            echo "::error::Release kits must exclude stock and assembled firmware"
-            exit 1
-          fi
-          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           sha256sum -c SHA256SUMS
-          zip -q ../moth-imx.zip rt.bin rt.elf plus.bin plus.elf package_imx.py \
+          zip -q ../moth-firmware.zip PolyendPlay_Moth.ppf PlayPlus_Moth.ppf \
             LICENSE THIRD_PARTY.md README.md REVISION SHA256SUMS licenses/*.txt licenses/puff.h \
-            sdk/LICENSE sdk/THIRD_PARTY.md sdk/tools/*.py sdk/libplay/boards/imx/app_sources.mk
+            sdk/LICENSE sdk/THIRD_PARTY.md
       - uses: actions/upload-artifact@v4
         with:
-          name: moth-imx
-          path: build/moth-imx.zip
+          name: moth-firmware
+          path: build/moth-firmware.zip
           if-no-files-found: error
 
   draft:
@@ -67,12 +63,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: moth-imx
+          name: moth-firmware
       - name: Create draft release for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum moth-imx.zip > SHA256SUMS.txt
+          sha256sum moth-firmware.zip > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Moth i.MX $GITHUB_REF_NAME" --notes "Play RT and Play+ firmware kit. Read README.md inside before packaging or installing." \
-            moth-imx.zip SHA256SUMS.txt
+            --title "Moth $GITHUB_REF_NAME" --notes "Experimental Moth updates for Play (K66 and RT) and Play+. Read README.md before installing." \
+            moth-firmware.zip SHA256SUMS.txt

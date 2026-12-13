@@ -31,11 +31,11 @@ Developers using the board services can start with moth-sdk's
 synth engines, project format, and UI in this repository; the SDK owns the
 Play-family hardware interfaces.
 
-## Play RT and Play+ firmware
+## Moth firmware for Play and Play+
 
-The Lean build has been tested on both i.MX devices. See the
-[i.MX firmware guide](docs/IMX_RELEASE.md) for the GitHub Actions kit,
-stock file requirements, hardware-tested checksums and packaging commands.
+[Download and verify the experimental updates](docs/IMX_RELEASE.md).
+The original Play file bundles Moth for K66 and i.MX RT. Play+ has its
+own file. Both build from source without Polyend firmware.
 
 ## Install an upstream K66 release
 
@@ -194,7 +194,7 @@ parallel.  Give every bug it finds a unit test that fails before the fix.
 ## Play hardware targets
 
 K66, RT Play and Play+ have distinct boot layouts. The original plain RT
-package entered recovery. Use the stock-boot RT target on that hardware.
+package entered recovery. The new Play bundle includes a Moth RT entry block.
 The [port history](docs/PLAY_FAMILY_PORT.md) records earlier experiments.
 To run the emulator checks, build PlayEmu QEMU alongside this repository
 and install the complete Arm GNU toolchain.
@@ -212,16 +212,9 @@ make -C apps/composer din-integration-plus
 make -C apps/composer plus-direct-button-integration
 ```
 
-For the physically booted Play RT layout, run
-`make -C apps/composer m7-package-rt-stock-boot RT_STOCK_PPF=/path/to/PolyendPlay_v1.6.0.ppf`.
-The output is `apps/composer/build/lp_m7_rt_stock_boot/PolyendPlay_MothRT.ppf`.
-The stock PPF supplies the unchanged K66 stream and the first 1 KiB of the RT
-application; Moth is linked after that block. The diagnostic version of this
-layout booted on physical RT hardware with display, headphone audio, SD card,
-and power working. The normal build is undergoing physical validation. The
-plain `m7-package-rt` target remains an offline candidate that has returned
-to recovery on hardware. Play+ uses `m7-package-plus` with a supplied
-`PLUS_STOCK_PPF`. See the [port plan](docs/PLAY_FAMILY_PORT.md#physical-update-and-recovery-evidence).
+Run `sh tools/build_imx_kit.sh` from a clean recursive checkout to build
+both PPFs and verify all streams against their linked firmware. See the
+[release guide](docs/IMX_RELEASE.md) for individual build targets.
 
 The optional integration targets use Moth's production serializer to make a
 synthetic project under ignored `build/`, then boot that card in PlayEmu. They

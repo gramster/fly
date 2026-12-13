@@ -1,7 +1,7 @@
 LIBPLAY_DIR ?= ../../sdk
 ROOT := ../..
-# The default packaged image remains K66-only. The explicit M7 targets below
-# build and exercise development images with PlayEmu QEMU.
+# The image target remains K66-only. m7-package-rt bundles that build
+# with the RT application. m7-package-plus builds a separate Play+ PPF.
 BOARD ?= k66
 ifneq ($(BOARD),k66)
 $(error apps/composer packages BOARD=k66 only; use m7-integration-rt or m7-integration-plus for QEMU development)
@@ -172,70 +172,49 @@ m7-link-rt:
 	$(MAKE) m7-link LPB=build/lp_m7_rt \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_RT_CFLAGS) \
 		M7_ORIGIN=$(LP_IMX_RT_APP_ORIGIN) M7_FLASH_LENGTH=$(LP_IMX_RT_FLASH_LENGTH)
-m7-link-rt-stock-boot:
-	$(MAKE) m7-link LPB=build/lp_m7_rt_stock_boot \
+# The physical RT application follows a 1 KiB Moth entry block.
+# Keep the separate unrelocated m7-link-rt target for emulator development.
+PLAY_DIR := build/lp_m7_rt_bundle
+PLUS_DIR := build/lp_m7_plus
+PACK_MOTH := $(PYTHON) $(ROOT)/tools/package_imx.py
+m7-link-rt-bundle:
+	$(MAKE) m7-link LPB=$(PLAY_DIR) \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_RT_CFLAGS) \
-		M7_ORIGIN=$(LP_IMX_RT_STOCK_BOOT_APP_ORIGIN) \
-		M7_FLASH_LENGTH=$(LP_IMX_RT_STOCK_BOOT_FLASH_LENGTH)
+		M7_ORIGIN=$(LP_IMX_RT_BUNDLE_APP_ORIGIN) \
+		M7_FLASH_LENGTH=$(LP_IMX_RT_BUNDLE_FLASH_LENGTH)
 m7-link-plus:
-	$(MAKE) m7-link LPB=build/lp_m7_plus \
+	$(MAKE) m7-link LPB=$(PLUS_DIR) \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_PLUS_CFLAGS) \
 		M7_ORIGIN=$(LP_IMX_PLUS_APP_ORIGIN) M7_FLASH_LENGTH=$(LP_IMX_PLUS_FLASH_LENGTH)
-.PHONY: m7-link-rt m7-link-rt-stock-boot m7-link-plus
+.PHONY: m7-link-rt m7-link-rt-bundle m7-link-plus
 
-# Offline update-format candidates. The SDK packager checks the ELF origin,
-# binary/vector match, FlexRAM stack, reset vector and flash window. These
-# files are not approved for physical flashing until loader/recovery testing.
-m7-package-rt: m7-link-rt
-	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
-	$(PYTHON) $(LIBPLAY_DIR)/tools/make_m7_image.py --board rt \
-		--elf build/lp_m7_rt/composer.elf --input build/lp_m7_rt/composer.bin \
-		$(if $(RT_STOCK_PPF),--stock-play-ppf "$(RT_STOCK_PPF)") \
-		--output build/lp_m7_rt/PolyendPlay_MothRT.ppf
-m7-package-rt-stock-boot: m7-link-rt-stock-boot
-	@test -n "$(RT_STOCK_PPF)" || { echo "RT_STOCK_PPF is required for the physical RT boot layout"; exit 1; }
-	$(OBJCOPY) -O binary build/lp_m7_rt_stock_boot/composer.elf build/lp_m7_rt_stock_boot/composer.bin
-	$(PYTHON) $(LIBPLAY_DIR)/tools/make_m7_image.py --board rt \
-		--elf build/lp_m7_rt_stock_boot/composer.elf \
-		--input build/lp_m7_rt_stock_boot/composer.bin \
-		--stock-play-ppf "$(RT_STOCK_PPF)" --rt-stock-boot \
-		--output build/lp_m7_rt_stock_boot/PolyendPlay_MothRT.ppf
+m7-package-rt: m7-link-rt-bundle image
+	$(CC) $(LP_IMX_CPUFLAGS) -nostdlib -Wl,--just-symbols=$(PLAY_DIR)/composer.elf \
+		-Wl,--defsym=BOOT_ORIGIN=$(LP_IMX_RT_APP_ORIGIN),-T,rt_entry.ld \
+		rt_entry.S -o $(PLAY_DIR)/entry.elf
+	$(OBJCOPY) -O binary -j .text $(PLAY_DIR)/entry.elf $(PLAY_DIR)/entry.bin
+	$(OBJCOPY) -O binary $(PLAY_DIR)/composer.elf $(PLAY_DIR)/composer.bin
+	$(PACK_MOTH) play $(PLAY_DIR) --k66 build/$(IMAGE_NAME)_p0_0xb1000.bin
 m7-package-plus: m7-link-plus
-	$(OBJCOPY) -O binary build/lp_m7_plus/composer.elf build/lp_m7_plus/composer.bin
-	$(PYTHON) $(LIBPLAY_DIR)/tools/make_m7_image.py --board plus \
-		--elf build/lp_m7_plus/composer.elf --input build/lp_m7_plus/composer.bin \
-		$(if $(PLUS_STOCK_PPF),--stock-plus-ppf "$(PLUS_STOCK_PPF)") \
-		--output build/lp_m7_plus/PlayPlus_Moth.ppf
-.PHONY: m7-package-rt m7-package-rt-stock-boot m7-package-plus
+	$(OBJCOPY) -O binary $(PLUS_DIR)/composer.elf $(PLUS_DIR)/composer.bin
+	$(PACK_MOTH) plus $(PLUS_DIR)
+.PHONY: m7-package-rt m7-package-plus
 
-# Verify the packaged HEX using PlayEmu's independent extractor, then boot the
-# extracted application through the same full-app project/audio/UI gate.
 PLAYEMU_PPF_EXTRACT ?= $(ROOT)/../playemu/.build/ppf-extract
 m7-package-integration-rt: m7-package-rt $(ROOT)/build/qemu-project.img
-	@test -n "$(RT_STOCK_PPF)" || { echo "RT_STOCK_PPF is required for the dual-stream integration gate"; exit 1; }
-	@mkdir -p build/lp_m7_rt/package-extract
-	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_rt/PolyendPlay_MothRT.ppf build/lp_m7_rt/package-extract
-	$(PYTHON) $(ROOT)/tools/check_padded_image.py \
-		build/lp_m7_rt/composer.bin build/lp_m7_rt/package-extract/play-rt.bin
+	@mkdir -p $(PLAY_DIR)/package-extract
+	$(PLAYEMU_PPF_EXTRACT) $(PLAY_DIR)/PolyendPlay_Moth.ppf $(PLAY_DIR)/package-extract
+	cmp build/$(IMAGE_NAME)_p0_0xb1000.bin $(PLAY_DIR)/package-extract/play-k66.bin
+	$(PYTHON) $(ROOT)/tools/check_k66_integration.py \
+		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --elf build/composer.elf \
+		--image $(PLAY_DIR)/package-extract/play-k66.bin --sd-card $(ROOT)/build/qemu-project.img
+	$(PYTHON) $(ROOT)/tools/check_padded_image.py $(PLAY_DIR)/composer.bin \
+		$(PLAY_DIR)/package-extract/play-rt.bin --app-offset 0x400
 	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-rt \
-		--elf build/lp_m7_rt/composer.elf \
-		--image build/lp_m7_rt/package-extract/play-rt.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
-m7-package-integration-rt-stock-boot: m7-package-rt-stock-boot $(ROOT)/build/qemu-project.img
-	@mkdir -p build/lp_m7_rt_stock_boot/package-extract
-	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_rt_stock_boot/PolyendPlay_MothRT.ppf \
-		build/lp_m7_rt_stock_boot/package-extract
-	$(PYTHON) $(ROOT)/tools/check_padded_image.py \
-		build/lp_m7_rt_stock_boot/composer.bin \
-		build/lp_m7_rt_stock_boot/package-extract/play-rt.bin --app-offset 0x400
-	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-rt \
-		--elf build/lp_m7_rt_stock_boot/composer.elf \
-		--image build/lp_m7_rt_stock_boot/package-extract/play-rt.bin \
+		--elf $(PLAY_DIR)/composer.elf --image $(PLAY_DIR)/package-extract/play-rt.bin \
 		--app-offset 0x400 --sd-card $(ROOT)/build/qemu-project.img
 m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-project.img
-	@test -n "$(PLUS_STOCK_PPF)" || { echo "PLUS_STOCK_PPF is required for the stock-layout integration gate"; exit 1; }
 	@mkdir -p build/lp_m7_plus/package-extract
 	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_plus/PlayPlus_Moth.ppf build/lp_m7_plus/package-extract
 	$(PYTHON) $(ROOT)/tools/check_padded_image.py \
@@ -245,7 +224,7 @@ m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-project.img
 		--elf build/lp_m7_plus/composer.elf \
 		--image build/lp_m7_plus/package-extract/play-plus.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: m7-package-integration-rt m7-package-integration-rt-stock-boot m7-package-integration-plus
+.PHONY: m7-package-integration-rt m7-package-integration-plus
 
 # Raw application binaries are for PlayEmu development only. The production
 # update container and physical-board safety checks have not been defined.

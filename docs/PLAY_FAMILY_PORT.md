@@ -1,10 +1,10 @@
 # Play-family port of Moth
 
-The Lean firmware now works on physical RT Play and Play+ devices. Use the
-[i.MX release guide](IMX_RELEASE.md) for the tested layouts and checksums.
-Earlier failures below document the port history. In particular, the
-original plain RT image entered recovery. The working RT layout starts
-Moth at 0x60020400 after a stock boot block.
+Current packages build from source without Polyend firmware. See the
+[release guide](IMX_RELEASE.md) for packaging and verification. Earlier
+Lean hardware results used a hybrid RT boot block. The new entry at
+0x60020000 is built from Moth source and transfers control to the same
+application location at 0x60020400. Physical validation is pending.
 
 ## Current verification boundary
 
@@ -23,9 +23,9 @@ host tests compare those values with its C board API.
 
 | Target | Build | PlayEmu QEMU | Physical device |
 | --- | --- | --- | --- |
-| Play K66 | Packaged image | Project and sample resume, both keypad buses, all 15 knob slots, USB and DIN MIDI input/output, EVE swaps and audible PCM in QEMU | Moth baseline tested |
-| Play RT | Linked development ELF, raw binary and offline update candidate | Project and sample resume, both keypad buses, Shift, all 15 knob slots and encoder input, USB and DIN MIDI input/output, EVE swaps, audible PCM; standalone SDK peripheral probes | First Moth update attempt entered a repeated flash / valid-firmware prompt loop; no app boot observed |
-| Play+ | Packaged hardware candidate | Project and sample resume, both keypad buses, Shift, all 15 knob slots and encoder input, USB and DIN MIDI input/output, EVE swaps, audible PCM; standalone SDK peripheral probes | Moth boots and displays its UI; main encoder works, but pads do not respond and button/knob mappings need physical survey |
+| Play K66 | First stream of Play PPF | Project and sample resume, both keypad buses, all 15 knob slots, USB and DIN MIDI input/output, EVE swaps and audible PCM in QEMU | Moth baseline tested. Dual-stream update pending |
+| Play RT | Dual-stream Play PPF | Extracted application passed project, controls, MIDI, display, LED and audio checks | Lean worked. New Moth entry pending hardware test |
+| Play+ | Single-stream PPF | Extracted application passed the same checks | Lean worked. New record layout pending hardware test |
 
 `make -C apps/composer k66-integration`, `m7-integration-rt` and `m7-integration-plus` run Moth in PlayEmu QEMU. The host build of `tools/make_qemu_project.c` only creates a project fixture with Moth's production serializer; it does not run Moth's host simulator. The QEMU image mounts a disposable FAT32 card under ignored `build/` and never copies factory SD content into git.
 
@@ -538,46 +538,11 @@ The M7 control mux pin route has stock pin-mux support, but channel order, knob 
 
 The RT1062 has 512 KiB of configurable FlexRAM shared by ITCM, DTCM and OCRAM, plus a separate 512 KiB OCRAM block. The SDK reset entry now selects 128 KiB ITCM, 256 KiB DTCM and 128 KiB FlexRAM OCRAM before using either TCM. Moth's M7 linker uses those bounds; its current ITCM image ends at `0x0000f378`, DTCM static data ends at `0x20026c1c`, and the stack starts at `0x20040000`. Both M7 QEMU integrations read back the expected GPR16/GPR17 settings. This fixes an earlier linker layout that permitted 512 KiB in each TCM, which cannot coexist on physical RT1062 hardware. The emulator still does not enforce FlexRAM address bounds, and physical memory behavior remains untested.
 
-`make -C apps/composer m7-package-rt m7-package-plus` generates offline Intel HEX candidates using the SDK packager. It rejects an ELF built for the other board even when the reset address falls within both flash windows. The generated files are structurally checked but are not installable images: original Play RT may require a K66 stream in the same update, and neither board's loader acceptance and recovery path has been tested with Moth.
-
-For original Play RT, pass `RT_STOCK_PPF=/path/to/your/PolyendPlay_v1.6.0.ppf`
-to `m7-package-rt` to preserve the user's stock K66 stream byte for byte and
-append Moth's RT stream. The SDK checks both source streams, their checksums,
-ranges, vectors and K66 flash configuration before writing the offline file.
-Without this variable it still emits a single RT stream for inspection. No
-Polyend firmware content is committed or bundled. A structurally valid
-two-stream file does not prove bootloader acceptance or safe recovery, so it
-remains an offline candidate.
-
-`m7-package-integration-rt` (with `RT_STOCK_PPF` set) and
-`m7-package-integration-plus` run PlayEmu's independent PPF extractor, compare
-its application bytes with the linked Moth binary, and boot the extracted
-bytes through the full project, controls, MIDI, display and audio QEMU gate.
-Build PlayEmu's QEMU and `.build/ppf-extract` first.
-The extraction and recordings stay under ignored `build/`. This verifies the
-package round trip and emulated application behavior, while leaving physical
-update acceptance and recovery open.
-
-A fresh package check with the owner-supplied Play 1.6.0 and Play+ 1.3.0
-updates found the same M7 Intel HEX record kinds in stock and Moth streams:
-data (`00`), extended linear address (`04`), start address (`05`) and EOF
-(`01`). Both stock and generated M7 application streams contain contiguous
-data from their board-specific origins. The generated RT stream ends at
-`0x600cb8bc` (702,652 bytes), versus stock RT's `0x600d9064`; the generated
-Play+ stream ends at `0x600db92c` (702,764 bytes), versus stock Play+'s
-`0x60190a64`. The RT candidate carries the stock K66 stream unchanged. Both
-freshly extracted Moth images passed the full PlayEmu project, controls, USB
-MIDI, display and audio gates. These structural comparisons do not model the
-stock updater or bootloader, so they do not prove acceptance on a device.
-
-The M7 linker now places `Reset_Handler` immediately after its 1 KiB vector
-table and asserts that it stays in the first 4 KiB of the image. The current
-RT and Play+ reset vectors are `0x60020401` and `0x60030401`; the earlier
-link placed reset roughly 400 KiB into each image because startup was last in
-the object list. Both freshly packaged images pass independent extraction and
-full PlayEmu boot, and the separate startup/SEMC probe still passes. Stock
-firmware also places reset near its vectors, but this layout change does not
-establish the Polyend loader's acceptance rule.
+The current `m7-package-rt` and `m7-package-plus` targets build
+Moth-only packages. The corresponding `m7-package-integration-rt` and
+`m7-package-integration-plus` targets use PlayEmu's independent extractor.
+The original Play gate checks the K66 stream byte for byte and boots
+both extracted applications. The Play+ gate boots its single application.
 
 ## Current contracts
 

@@ -1,66 +1,79 @@
-# Moth for Play RT and Play+
+# Moth firmware for Play and Play+
 
-The Lean baseline worked on both physical devices. This is experimental
-community firmware. Keep a backup of your SD card and a working recovery
-image. Confirm the hardware revision before installing. Use the separate
-K66 release process for a first-generation K66 Play.
+Both updates are built from source. No Polyend firmware, stock download
+or local packaging step is required.
 
-## Using the release kit
+**Experimental.** The three extracted applications passed PlayEmu checks.
+Physical acceptance of these new update files and a cold boot on each
+revision still need confirmation. Earlier hardware tests used different
+packaging. Back up your card and have a recovery method before testing.
+Do not attempt an update if you cannot recover the device.
 
-Extract moth-imx.zip. Check the files with `shasum -a 256 -c SHA256SUMS`
-on macOS or `sha256sum -c SHA256SUMS` on Linux. REVISION lists the Moth
-commit, SDK commit and compiler. Only a matching **.ppf** goes in the SD
-card's Firmware folder. Keep other versions outside Firmware. Never flash
-the raw .elf or .bin files.
+## Choose your update
 
-To create your PPF locally, run the corresponding command from the extracted
-folder with Python 3.10 or later. Supply the original unmodified PPF from
-your own stock download, extracted from its archive.
-
-| Device | Command | Output |
+| Hardware | File | Contents |
 | --- | --- | --- |
-| Original Play, i.MX RT | `python3 package_imx.py rt /path/to/PolyendPlay_v1.6.0.ppf` | PolyendPlay_MothRT.ppf |
-| Play+ | `python3 package_imx.py plus /path/to/PlayPlus_v1.3.0.ppf` | PlayPlus_Moth.ppf |
+| Original Play, K66 or i.MX RT | `PolyendPlay_Moth.ppf` | Moth K66 followed by Moth RT |
+| Play+ | `PlayPlus_Moth.ppf` | Moth Play+ only |
 
-The tool checks the stock SHA-256, ELF vectors and flash limits. The RT
-package preserves the stock K66 companion and adapts the first 1 KiB of
-the RT boot layout to enter Moth at the relocated application. The Plus
-package uses the stock single-stream record layout. Use the device's
-bootloader update procedure. Moth's in-app writer supports K66 only.
+Download the **moth-firmware** artifact from a successful
+[Moth firmware run](https://github.com/gramster/moth/actions/workflows/imx-firmware.yml)
+or the corresponding release archive. Extract the inner
+`moth-firmware.zip` if GitHub wrapped it in another ZIP. From the folder
+containing SHA256SUMS, run `shasum -a 256 -c SHA256SUMS` on macOS or
+`sha256sum -c SHA256SUMS` on Linux. REVISION identifies the Moth and SDK
+commits and the compiler.
 
-## Building and publishing
+For an SD update, put only the matching PPF in the card's Firmware folder.
+Keep the two original Play streams together. Use the device's bootloader
+update procedure. The K66-only web flasher and Moth in-app writer are
+separate paths. For a standalone K66 build, use `make -C apps/composer image`.
 
-Use a clean recursive checkout with Arm GNU Toolchain 15.3.Rel2 on PATH.
-Run `sh tools/build_imx_kit.sh` at the repository root. The kit goes in
-`build/moth-imx`. Move any prior kit aside first. The workflow adds
-SHA256SUMS and creates the zip. GitHub Actions builds on main pushes,
-manual dispatch and tags matching `imx-v*`. Only these tags create a draft
-GitHub release. Review the kit and test both devices before publication.
+## Build and verify
 
-The kit contains both Moth applications and the packaging tools. CI never
-downloads Polyend firmware or assembles PPFs. Keep stock downloads and
-locally assembled PPFs out of Git, Actions artifacts and release assets.
-The original Play RT update includes the complete stock K66 firmware
-stream, even when the filename says Moth.
+Start with a clean recursive checkout, Make, Python 3.10+ and Arm GNU
+Toolchain 15.3.Rel2 on PATH. From the repository root run
 
-## Lean baseline
+```sh
+git submodule update --init --recursive
+sh tools/build_imx_kit.sh
+python3 tests/test_moth_bundle.py
+```
 
-The interrupt-driven keypad path retains a recovery poll. RT uses
-instruction cache, both devices keep the wave tables in OCRAM, and the
-render loops use ITCM. FM skips work for steady envelopes and zero
-feedback. Sample playback skips unity-rate interpolation at whole samples.
-The trial stall reboot was removed. The existing audio watchdog can still
-recover a stalled stream. A clean build with
-`P2_DEFINES=-DCOMPOSER_PERF_DIAG=1` enables timing diagnostics.
+The output directory is `build/moth-firmware`. Move a previous output
+directory aside before rebuilding. For individual updates, use
+`make -C apps/composer m7-package-rt` or
+`make -C apps/composer m7-package-plus`.
 
-The following SHA-256 values identify the two hardware-tested PPFs.
-Later commits and toolchains may produce different hashes.
+The original Play package has two independently terminated Intel HEX
+streams. The first is the padded 0xB1000-byte K66 application with its
+Moth build CRC. The second starts at 0x60020000. Moth's 1 KiB entry block
+comes from `rt_entry.S` and `rt_entry.ld`. It branches directly to the
+application linked at 0x60020400. Play+ starts at 0x60030000. Both M7
+streams use generated HEX records and erased padding. No part of a
+previous update file is reused.
 
-- RT `933cd78a91787cc4a911fa57e1e66f605b650f3e95158ccb2b9b8ffd71b85327`
-- Plus `19669eae10b0480b59a7878c90f78f8b3540c4f652130b6a0b4605ac00c86791`
+The kit builder reads both packages back and compares each stream with
+fresh binary exports of the K66, RT entry, RT application and Play+ ELFs.
+The tests cover damaged CRCs, wrong boards, incorrect entry vectors,
+missing streams and bad checksums. To also boot the independently extracted
+images, build PlayEmu QEMU and ppf-extract in a sibling playemu checkout
+and run each integration target separately.
 
-For regression testing, play Moog House for 30 seconds, stop and verify
-silence, pad input and the moving playhead on restart. Repeat with FM
-feedback and a restored sample. Run `tools/check_m7_render.py` with
-`--qemu` pointing at PlayEmu to compare kernel output and state hashes
-and guest instruction counts. Hardware timing needs a physical test.
+```sh
+make -C apps/composer m7-package-integration-rt
+make -C apps/composer m7-package-integration-plus
+```
+
+GitHub Actions builds on main pushes, manual dispatch and `imx-v*` tags.
+Tags create draft releases for review. Only the two verified Moth packages,
+checksums, revision information, documentation and notices go into the
+archive. Firmware files stay out of Git.
+
+## Hardware checks
+
+Confirm the updater lists the right file, completes the update and boots
+after a full power cycle. Check SD resume, pads, transport and display.
+Play Moog House for 30 seconds, stop and check for silence and responsive
+controls. Repeat with FM feedback and a restored sample. Record the board
+revision and PPF checksum with the result.
