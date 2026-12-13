@@ -313,7 +313,7 @@ static void step_mix_param(ui_ctx_t *c, int tr, int which, int delta_steps,
         if (s_env && s_env->trk_base_vol) s_env->trk_base_vol[tr] = vol;
         if (st) st->track_vol[tr] = (uint8_t)tv;
         if (c && c->p) c->p->track[tr].level = vol;
-        if (s_env && s_env->apply_audibility) s_env->apply_audibility();
+        if (s_env && s_env->apply_audibility) s_env->apply_audibility(tr);
         else if (s_env && s_env->set_mix) s_env->set_mix(tr, CMD_DOMAIN_LEVEL, vol);
         if (s_env && s_env->record_autom) s_env->record_autom(tr, PROJ_DEST_LEVEL, 0, n);
     } else if (which == 1) { /* PAN */

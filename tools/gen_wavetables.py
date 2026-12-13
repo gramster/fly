@@ -262,7 +262,12 @@ def build():
           " * glass partials, wavefolding, spectral peak, bit crush) and\n"
           " * band-limited by harmonic truncation per octave band.\n"
           " */\n"
-          '#include "wavetable_table.h"\n')
+          '#include "wavetable_table.h"\n'
+          '#if defined(__arm__) && defined(WT_TABLES_OCRAM)\n'
+          '#define WT_FAST_DATA __attribute__((section(".wt_data"), aligned(4)))\n'
+          '#else\n'
+          '#define WT_FAST_DATA\n'
+          '#endif\n')
 
     frame_descs = []          # (table, frame) -> group arrays
     emitted = {}              # frame samples -> symbol name already written
@@ -291,7 +296,7 @@ def build():
                 if name is None:
                     name = "wt_t%d_f%d_g%d" % (ti, fi, gi)
                     emitted[key] = name
-                    body("static const int16_t %s[%d] = {" % (name, length + 1))
+                    body("static const int16_t WT_FAST_DATA %s[%d] = {" % (name, length + 1))
                     row = []
                     for v in key[1]:
                         row.append("%6d" % v)

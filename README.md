@@ -31,7 +31,13 @@ Developers using the board services can start with moth-sdk's
 synth engines, project format, and UI in this repository; the SDK owns the
 Play-family hardware interfaces.
 
-## Install a release
+## Play RT and Play+ firmware
+
+The Lean build has been tested on both i.MX devices. See the
+[i.MX firmware guide](docs/IMX_RELEASE.md) for the GitHub Actions kit,
+stock file requirements, hardware-tested checksums and packaging commands.
+
+## Install an upstream K66 release
 
 > **Hardware compatibility:** **Polyend Play Rev 1** only (NXP MK66F18 ARM Cortex-M4F @ 180 MHz) — **not** Play Rev 2 (NXP i.MX RT) or Polyend Play+. The web flasher checks the chip first.
 
@@ -187,20 +193,11 @@ parallel.  Give every bug it finds a unit test that fails before the fix.
 
 ## Play hardware targets
 
-The installable board image runs on the original **K66 Play**. Work to support the
-original **RT Play** and **Play+** is tracked in
-[the Play-family port plan](docs/PLAY_FAMILY_PORT.md). The three image origins,
-RAM maps, startup paths and firmware update contracts differ, so the current
-K66 `.ppf` must not be used as an RT or Play+ image. The SDK now identifies all
-three boards. Moth produces RT and Play+ development ELFs and offline update
-packages, and PlayEmu boots the ELFs with a generated SD project. These images
-are not cleared for installation. The first physical RT Play attempt with the
-offline Moth package rebooted into emergency reflash and entered a repeated
-flash / valid-firmware prompt loop; do not retry that candidate. Stock
-firmware boots again on the test unit. The cause, physical wiring, USB and
-audio remain to be verified.
-With PlayEmu
-QEMU built alongside this repository and a complete Arm GNU toolchain, run:
+K66, RT Play and Play+ have distinct boot layouts. The original plain RT
+package entered recovery. Use the stock-boot RT target on that hardware.
+The [port history](docs/PLAY_FAMILY_PORT.md) records earlier experiments.
+To run the emulator checks, build PlayEmu QEMU alongside this repository
+and install the complete Arm GNU toolchain.
 
 ```
 make -C apps/composer m7-integration-rt
@@ -215,13 +212,16 @@ make -C apps/composer din-integration-plus
 make -C apps/composer plus-direct-button-integration
 ```
 
-For offline M7 update-format inspection, run `make -C apps/composer m7-package-rt m7-package-plus`. The outputs are
-`build/lp_m7_rt/PolyendPlay_MothRT.ppf` and
-`build/lp_m7_plus/PlayPlus_Moth.ppf` below `apps/composer/`. The stock update
-menus filter by product filename prefix. These outputs are for offline
-inspection and emulator tests: the first physical RT attempt failed after the
-file appeared in the menu. See the [port plan](docs/PLAY_FAMILY_PORT.md#physical-update-and-recovery-evidence)
-before any hardware update work.
+For the physically booted Play RT layout, run
+`make -C apps/composer m7-package-rt-stock-boot RT_STOCK_PPF=/path/to/PolyendPlay_v1.6.0.ppf`.
+The output is `apps/composer/build/lp_m7_rt_stock_boot/PolyendPlay_MothRT.ppf`.
+The stock PPF supplies the unchanged K66 stream and the first 1 KiB of the RT
+application; Moth is linked after that block. The diagnostic version of this
+layout booted on physical RT hardware with display, headphone audio, SD card,
+and power working. The normal build is undergoing physical validation. The
+plain `m7-package-rt` target remains an offline candidate that has returned
+to recovery on hardware. Play+ uses `m7-package-plus` with a supplied
+`PLUS_STOCK_PPF`. See the [port plan](docs/PLAY_FAMILY_PORT.md#physical-update-and-recovery-evidence).
 
 The optional integration targets use Moth's production serializer to make a
 synthetic project under ignored `build/`, then boot that card in PlayEmu. They

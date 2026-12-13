@@ -2197,7 +2197,7 @@ const float dsp_note_hz[128] = {
 
 /* Nearest-index sine for the FM and drum per-sample loops.  The link
  * script keeps this in SRAM, so a read is one shift and one load. */
-#if defined(__arm__) && PLAY
+#if defined(__arm__) && PLAY && !defined(LIBPLAY_BOARD_RT) && !defined(LIBPLAY_BOARD_PLUS)
 ENGINE_SDRAM float dsp_sine_table4096[DSP_SINE_TABLE4096_SIZE];
 #else
 float dsp_sine_table4096[DSP_SINE_TABLE4096_SIZE];

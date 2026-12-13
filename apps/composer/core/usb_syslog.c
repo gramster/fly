@@ -3,6 +3,10 @@
 #include "midi_port.h"
 #include "rt/soak_stage.h"
 #include "ui_sound.h"
+#if (defined(COMPOSER_HW_DIAG) || defined(COMPOSER_PERF_DIAG)) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
+#include "hal_sai_imx.h"
+#include "hal_led_imx.h"
+#endif
 
 #include <string.h>
 #if SOAK
@@ -105,6 +109,41 @@ static void emit_telemetry(void)
                 (unsigned)g_track,
                 (unsigned)g_u1.mode);
     (void)send_sysex_line(SYSLOG_KIND_STAT, line);
+#if defined(COMPOSER_HW_DIAG) || defined(COMPOSER_PERF_DIAG)
+    ui_snprintf(line, sizeof line,
+                "HW und=%u cbmax=%u isrmax=%u late=%u loop=%u wdt=%u",
+                (unsigned)hal_audio_underruns,
+                (unsigned)(hal_audio_cb_cycles_max * 100u / AUDIO_PERIOD_CYCLES),
+                (unsigned)(hal_audio_isr_cycles_max * 100u / AUDIO_PERIOD_CYCLES),
+                (unsigned)g_seq_late,
+                (unsigned)(g_loop_max / (COMPOSER_CYCLES_PER_US * 1000u)),
+                (unsigned)g_audio_wdt_resets);
+    (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+    {
+        hal_sai_imx_status_t sai;
+        hal_led_imx_snapshot_t led;
+        hal_sai_imx_snapshot(&sai);
+        hal_led_imx_snapshot(&led);
+        ui_snprintf(line, sizeof line,
+                    "HW2 dma_late=%u sai_err=%u code=%u op=%s",
+                    (unsigned)sai.total_late_refills,
+                    (unsigned)sai.total_errors,
+                    (unsigned)sai.last_error_total, g_loop_max_op);
+        (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+        ui_snprintf(line, sizeof line,
+                    "HW3 led=%u active=%u frames=%u/%u busy=%u",
+                    (unsigned)led.status, (unsigned)led.active,
+                    (unsigned)led.frames_completed,
+                    (unsigned)led.frames_started,
+                    (unsigned)led.busy_polls);
+        (void)send_sysex_line(SYSLOG_KIND_LOG, line);
+        /* The diagnostic System page needs fresh values even when its
+         * ordinary UI signature has not changed. */
+        if (g_u1.mode == UI_MODE_SYSTEM) g_ui_sent_sig = 0u;
+    }
+#endif
+#endif
 }
 
 #if SOAK

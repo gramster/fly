@@ -14,7 +14,11 @@
 #include "seq/seq.h"
 #include "seq/stepseq.h"
 
+#if defined(__arm__)
 #define STEP_PLAY_SDRAM __attribute__((section(".project_bss"), aligned(16)))
+#else
+#define STEP_PLAY_SDRAM __attribute__((aligned(16)))
+#endif
 #define STEP_PLAY_RESCAN_BLOCKS 512u   /* safety rescan while playing */
 #define STEP_PLAY_MAX_JUMP 4096u       /* ticks accepted in one block */
 

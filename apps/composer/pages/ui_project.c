@@ -2,6 +2,8 @@
 #include "ui/ui_fmt.h"
 #include "ui/bt/bt_common.h"
 #include "ui_textentry.h"
+#include "hal_debug.h"
+#include "play_hal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +13,8 @@
 #include "ui/fonts.h"
 
 /* PROJECTS page.  See ui_project.h for the model. */
+extern volatile int g_sd_mount_result;
+
 
 #define UI_PROJECT_ACTIONS UI_PROJECT_ACT_COUNT
 
@@ -999,7 +1003,30 @@ void ui_project_draw(ui_ctx_t *c)
     if (s.cue_picking && !c->playing) s.cue_picking = 0;
     cur_unsaved = dirty();
     if (s.no_card) {
-        ui_snprintf(ctx, sizeof ctx, "NO SD CARD");
+#if defined(COMPOSER_HW_DIAG) && defined(LIBPLAY_BOARD_PLUS)
+        if (g_sd_mount_result == -1 && hal_sd_init_sub <= 2u) {
+            ui_snprintf(ctx, sizeof ctx, "SD S%u CD%x PLL%x PFD%x",
+                        (unsigned)hal_sd_init_sub,
+                        (unsigned)(hal_sd_dbg[2] & 4u),
+                        (unsigned)hal_sd_dbg[0],
+                        (unsigned)hal_sd_dbg[1]);
+        } else if (g_sd_mount_result == 0) {
+            ui_snprintf(ctx, sizeof ctx, "SD LIST CD%x ERR%x PRS%x",
+                        (unsigned)(hal_sd_dbg[4] & 4u),
+                        (unsigned)hal_sd_last_fail.code,
+                        (unsigned)hal_sd_last_fail.prsstat);
+        } else if (g_sd_mount_result == -1) {
+            ui_snprintf(ctx, sizeof ctx, "SD S%u ERR%x IRQ%x PRS%x",
+                        (unsigned)hal_sd_init_sub,
+                        (unsigned)hal_sd_last_fail.code,
+                        (unsigned)hal_sd_last_fail.irqstat,
+                        (unsigned)hal_sd_last_fail.prsstat);
+        } else
+#endif
+        ui_snprintf(ctx, sizeof ctx, "%s",
+                    g_sd_mount_result == -2 ? "EXFAT NOT YET SUPPORTED" :
+                    g_sd_mount_result == -3 ? "SD MOUNT FAILED" :
+                    "NO SD CARD");
     } else {
         ui_snprintf(ctx, sizeof ctx, "%d FILES \xc2\xb7 %s", s.count,
                     cur_unsaved ? "UNSAVED" : "SAVED");

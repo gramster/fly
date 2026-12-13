@@ -231,8 +231,36 @@ static void test_mod_budget(void)
           "an idle matrix stays almost free");
 }
 
+static void test_m7_deadlines(void)
+{
+    cpu_guard_t g;
+    const uint32_t period = 1747301, peak = period * 243 / 100;
+    cpu_guard_reset(&g, 11603, 11603);
+    cpu_guard_step(&g, peak, period, 100);
+    cpu_guard_limit_m7(&g, peak, period, 100, 672);
+    CHECK(g.budget == 11603 - 11603 / 8, "single peak uses normal cut");
+    cpu_guard_step(&g, peak, period, 100);
+    cpu_guard_limit_m7(&g, period / 2, period, 100, 672);
+    CHECK(!g.missed && g.budget > 772, "PendSV cannot trigger paired cut");
+    for (int i = 0; i < 2; ++i) {
+        cpu_guard_step(&g, peak, period, 100);
+        cpu_guard_limit_m7(&g, peak, period, 100, 672);
+    }
+    CHECK(g.budget == 100 + CPU_GUARD_MIN, "paired misses reach voice floor");
+    for (unsigned i = 0; i < CPU_GUARD_HOLD + CPU_GUARD_STEP; ++i)
+        cpu_guard_step(&g, period / 3, period, 100);
+    CHECK(g.budget > 500, "budget recovers after paired misses");
+    cpu_guard_reset(&g, 11603, 11603);
+    for (int i = 0; i < 2; ++i) {
+        cpu_guard_step(&g, period * 2, period, 100);
+        cpu_guard_limit_m7(&g, period * 2, period, 100, 2000);
+    }
+    CHECK(g.budget == 950, "reserves FX and 85 percent of sustainable weight");
+}
+
 int main(void)
 {
+    test_m7_deadlines();
     test_ema_and_soft_cut();
     test_fx_reserve_div();
     test_over_and_panic();

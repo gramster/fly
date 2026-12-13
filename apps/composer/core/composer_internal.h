@@ -265,6 +265,7 @@ typedef struct {
  * crosses a translation unit is listed here. */
 
 extern fat32_t g_fs;
+extern volatile int g_sd_mount_result;
 extern cmd_ring_t g_cmd;
 extern engine_t g_engine;
 extern composer_ui_state_t g_u1;
@@ -638,5 +639,11 @@ extern const char *g_loop_op;
 extern uint32_t g_tap_ms[4] UI_SDRAM;
 extern uint8_t g_tap_n;
 extern volatile uint32_t g_audio_block;
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+extern _Atomic uint32_t g_start_preparing;
+#endif
+
+/* Audio supervisor resets, for hardware telemetry. */
+extern uint32_t g_audio_wdt_resets;
 
 #endif /* COMPOSER_INTERNAL_H */

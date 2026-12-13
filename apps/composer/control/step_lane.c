@@ -15,7 +15,11 @@
 #include "seq/lane.h"
 #include "seq/gen_unified.h"
 
+#if defined(__arm__)
 #define STEP_SDRAM __attribute__((section(".project_bss"), aligned(16)))
+#else
+#define STEP_SDRAM __attribute__((aligned(16)))
+#endif
 #define STEP_PAT_MAX_TICKS (16u * PROJ_BAR_TICKS)
 
 static step_lane_track_t s_lane[PROJ_TRACKS] STEP_SDRAM;

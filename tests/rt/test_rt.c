@@ -425,6 +425,38 @@ static void test_lookahead_drop_rules(void)
     check(out[0].flags & SEQ_EVF_ALL_OFF, "drain has ALL_OFF");
 }
 
+static void test_lookahead_coverage(void)
+{
+    seq_la_t la;
+    seq_config_t cfg;
+    seq_event_t out[2 * SEQ_MAX_TRACKS];
+    uint32_t late = 0;
+    seq_config_defaults(&cfg);
+    check(seq_la_init(&la, &cfg) == 0, "coverage initialises");
+    seq_la_audio_block(&la, 99);
+    check(seq_la_reset(&la, 100) == 0, "reset targets first undrained block");
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+    check(SEQ_LA_BLOCKS == 6, "M7 covers three callbacks");
+#endif
+    /* No producer between callbacks. Even the last covered block
+     * must drain on time. One block later the diagnostic must fire. */
+    for (uint32_t i = 0; i < SEQ_LA_BLOCKS; ++i) {
+        seq_la_audio_block(&la, 100 + i);
+        int n = seq_la_drain(&la, 100 + i, out, 2 * SEQ_MAX_TRACKS, &late);
+        check(i ? n == 0 : n >= la.seq.ntracks, "reset only on first block");
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+        if (!i) check(n == la.seq.ntracks, "one M7 reset per track");
+#endif
+        for (int j = 0; j < n; ++j)
+            check(out[j].track == j % la.seq.ntracks && (out[j].flags & SEQ_EVF_ALL_OFF),
+                  "reset reaches each track in order");
+        check(!late, "prepared block has no late events");
+    }
+    seq_la_audio_block(&la, 100 + SEQ_LA_BLOCKS);
+    seq_la_drain(&la, 100 + SEQ_LA_BLOCKS, out, SEQ_MAX_TRACKS, &late);
+    check(late == 1, "first unprepared block counts once");
+}
+
 static void test_lookahead_start_ramp(void)
 {
     seq_la_t la;
@@ -526,6 +558,7 @@ int main(void)
     test_lookahead_threads();
     test_lookahead_reset_threads();
     test_lookahead_drop_rules();
+    test_lookahead_coverage();
     test_lookahead_start_ramp();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

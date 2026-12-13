@@ -11,6 +11,11 @@
 #include "engine/engines/fm.h"
 #include "engine/engines/wavetable.h"
 
+/* Last mount outcome is shown by the Project page when no filesystem is
+ * available. -1 is a controller/card failure; -2 is a readable exFAT volume;
+ * -3 is another mount failure. */
+volatile int g_sd_mount_result = -1;
+
 /* ------------------------------------------------------------------ SD ---- */
 
 static int sd_read_raw(uint32_t lba, void *buf)
@@ -78,6 +83,8 @@ int mount_sd(void)
     int rc = -1;
     int fast = 0;
 
+    g_sd_mount_result = -1;
+
     /* The card can answer the first init after a heavy write sequence with
      * a transient error.  Retry a few times with a short settle gap before
      * declaring the card absent (previously this needed a full power cycle
@@ -91,7 +98,15 @@ int mount_sd(void)
         while ((uint32_t)(hal_millis() - t0) < 20u) { }
     }
     if (rc != 0) {
-        ui_snprintf(g_status, sizeof g_status, "SD INIT %d", rc);
+        char line[72];
+        ui_snprintf(line, sizeof line, "SD INIT stage=%u code=%x irq=%x prs=%x",
+                    (unsigned)hal_sd_init_sub,
+                    (unsigned)hal_sd_last_fail.code,
+                    (unsigned)hal_sd_last_fail.irqstat,
+                    (unsigned)hal_sd_last_fail.prsstat);
+        usb_syslog_emit(line);
+        ui_snprintf(g_status, sizeof g_status, "SD INIT STAGE %u",
+                    (unsigned)hal_sd_init_sub);
         return -1;
     }
     /* Init runs at 375 kHz (10 ms per 512-byte block).  The card and the
@@ -115,9 +130,13 @@ int mount_sd(void)
         rc = fat32_mount(&g_fs, &dev);
     }
     if (rc != 0) {
-        ui_snprintf(g_status, sizeof g_status, "SD MOUNT FAIL");
+        g_sd_mount_result = rc == -2 ? -2 : -3;
+        ui_snprintf(g_status, sizeof g_status, "%s",
+                    rc == -2 ? "SD EXFAT UNSUPPORTED" : "SD MOUNT FAIL");
+        usb_syslog_emit(g_status);
         return -1;
     }
+    g_sd_mount_result = 0;
     hal_debug_misc[0] = (uint32_t)fast;
     s_sd_retry.fast = fast;
     /* A power cut between the atomic rename steps can leave the project as

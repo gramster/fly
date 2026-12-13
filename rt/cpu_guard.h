@@ -46,6 +46,7 @@ typedef struct {
     uint32_t hold;          /* callbacks left in the post-cut hold */
     uint32_t tick;          /* recovery ticks */
     uint32_t over;          /* consecutive >90 % callbacks, capped at 3 */
+    uint32_t missed;        /* previous audio callback missed its deadline */
 } cpu_guard_t;
 
 typedef struct {
@@ -63,6 +64,7 @@ static inline void cpu_guard_reset(cpu_guard_t *g, uint32_t budget,
     g->hold = 0;
     g->tick = 0;
     g->over = 0;
+    g->missed = 0;
 }
 
 static inline uint32_t cpu_guard_load_pct(const cpu_guard_t *g)
@@ -217,6 +219,30 @@ static inline cpu_guard_result_t cpu_guard_step(cpu_guard_t *g, uint32_t dt,
     r.budget = g->budget;
     r.load_pct = cpu_guard_load_pct(g);
     return r;
+}
+
+/* Apply after cpu_guard_step on M7. The nominal cycle budget can dwarf
+ * the K66 weight of every active voice combined. On paired audio misses,
+ * scale from the work actually playing, leaving the normal hold and
+ * recovery in charge. PendSV time can include audio preemption. */
+static inline void cpu_guard_limit_m7(cpu_guard_t *g, uint32_t audio_dt,
+                                      uint32_t period, uint32_t fx,
+                                      uint32_t voices)
+{
+    if (!period || audio_dt <= period || !voices) {
+        g->missed = 0;
+        return;
+    }
+    if (!g->missed) {
+        g->missed = 1;
+        return;
+    }
+    g->missed = 0;
+    uint32_t room = (uint32_t)(((uint64_t)voices * period / audio_dt)
+                               * CPU_GUARD_HIGH_PCT / 100u);
+    if (room < CPU_GUARD_MIN) room = CPU_GUARD_MIN;
+    if (g->budget > fx && g->budget - fx > room)
+        g->budget = fx + room;
 }
 
 #endif /* RT_CPU_GUARD_H */

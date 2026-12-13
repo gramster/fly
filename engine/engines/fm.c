@@ -867,10 +867,45 @@ ENGINE_INLINE float fm_op(uint32_t ph, float mod, float env, float level)
 #define FM_TERMS_0xD  m4_mac(m4_mac((o0 * k0), o2, k2), o3, k3)
 #define FM_TERMS_0xE  m4_mac(m4_mac((o1 * k1), o2, k2), o3, k3)
 #define FM_TERMS_0xF  m4_mac(m4_mac(m4_mac((o0 * k0), o1, k1), o2, k2), o3, k3)
+#if PLAY && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)) && !defined(FM_M7_REFERENCE)
+#define FM_M7 1
+#define FM_TERMS_0x10 (feedback ? fb * fbc : 0.0f)
+#define FM_TERMS_0x14 (feedback ? m4_mac((o2 * k2), fb, fbc) : o2 * k2)
+#else
+#define FM_M7 0
 #define FM_TERMS_0x10 (fb * fbc)
 #define FM_TERMS_0x14 m4_mac((o2 * k2), fb, fbc)
+#endif
 
 #if PLAY
+/* Dispatch once per block. The no-feedback path still saves the last
+ * operator output so enabling feedback on the next block is seamless. */
+#define FM_LOOP(FB, RAMP, CARS, SA, MA, SB, MB, SC, MC, SD, MD)          \
+    do {                                                                  \
+        const int feedback = (FB);                                        \
+        (void)feedback;                                                   \
+        for (i = 0; i < frames; i++) {                                    \
+            FM_STEP(SA, MA); FM_STEP(SB, MB);                             \
+            FM_STEP(SC, MC); FM_STEP(SD, MD);                             \
+            out[i] = m4_mac(out[i], FM_ACC_##CARS, out_gain);             \
+            p0 += i0; p1 += i1; p2 += i2; p3 += i3;                      \
+            if (RAMP) { e0 += es0; e1 += es1; e2 += es2; e3 += es3; }    \
+        }                                                                 \
+    } while (0)
+
+#if FM_M7
+#define FM_RUN(...)                                                       \
+    do {                                                                  \
+        if (es0 == 0 && es1 == 0 && es2 == 0 && es3 == 0) {               \
+            if (fbc == 0) FM_LOOP(0, 0, __VA_ARGS__);                     \
+            else FM_LOOP(1, 0, __VA_ARGS__);                              \
+        } else if (fbc == 0) FM_LOOP(0, 1, __VA_ARGS__);                  \
+        else FM_LOOP(1, 1, __VA_ARGS__);                                  \
+    } while (0)
+#else
+#define FM_RUN(...) FM_LOOP(1, 1, __VA_ARGS__)
+#endif
+
 #define FM_STEP(OP, M)                                                     \
     do {                                                                  \
         o##OP = fm_op(p##OP, FM_TERMS_##M, e##OP);                         \
@@ -899,15 +934,7 @@ ENGINE_RAMFUNC static void fm4_##IDX##_render(                            \
     uint32_t i;                                                            \
     (void)p;                                                               \
     (void)k0; (void)k1; (void)k2; (void)k3;                                \
-    for (i = 0; i < frames; i++) {                                         \
-        FM_STEP(SA, MA);                                                   \
-        FM_STEP(SB, MB);                                                   \
-        FM_STEP(SC, MC);                                                   \
-        FM_STEP(SD, MD);                                                   \
-        out[i] = m4_mac(out[i], FM_ACC_##CARS, out_gain);                  \
-        p0 += i0; p1 += i1; p2 += i2; p3 += i3;                           \
-        e0 += es0; e1 += es1; e2 += es2; e3 += es3;                         \
-    }                                                                      \
+    FM_RUN(CARS, SA, MA, SB, MB, SC, MC, SD, MD);                          \
     v->ph[0] = p0; v->ph[1] = p1; v->ph[2] = p2; v->ph[3] = p3;            \
     v->fb_state = fb;                                                      \
 }
@@ -957,6 +984,9 @@ ENGINE_RAMFUNC static void fm4_##IDX##_render(                            \
 FM_ALGORITHM_LIST_X
 
 #undef FM_ALG
+#undef FM_RUN
+#undef FM_LOOP
+#undef FM_M7
 #undef FM_ACC_0
 #undef FM_ACC_1
 #undef FM_ACC_2

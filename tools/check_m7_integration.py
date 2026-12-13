@@ -9,6 +9,7 @@ import re
 import socket
 import struct
 import subprocess
+import threading
 import time
 import wave
 from pathlib import Path
@@ -90,6 +91,15 @@ def wheel(proc):
         {"type": "btn", "data": {"button": "wheel-up", "down": True}},
         {"type": "btn", "data": {"button": "wheel-up", "down": False}}
     ]}})
+
+
+def click(proc, x, y):
+    pointer(proc, x, y)
+    for down in (True, False):
+        reply(proc, {"execute": "input-send-event", "arguments": {"events": [
+            {"type": "btn", "data": {"button": "left", "down": down}}
+        ]}})
+        time.sleep(.3)
 
 
 def check_knobs(proc, raw_a_addr, machine):
@@ -174,12 +184,38 @@ def main():
                         required=True)
     parser.add_argument("--elf", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--app-offset", type=lambda value: int(value, 0), default=0,
+                        help="application vector offset inside a stock-boot hybrid")
+    parser.add_argument("--require-cache", action="store_true",
+                        help="require the opt-in M7 SDRAM cache policy to activate")
     parser.add_argument("--sd-card", type=Path, required=True)
+    parser.add_argument("--random-step", action="store_true",
+                        help="randomize the wavetable STEP page before playback")
+    parser.add_argument("--acid303", action="store_true",
+                        help="load ACID 303 from the SD preset bank before STEP")
+    parser.add_argument("--moog-house", action="store_true",
+                        help="load MOOG HOUSE from the SD preset bank before STEP")
+    parser.add_argument("--play-seconds", type=float, default=4.0,
+                        help="time to play before checking audio and Stop")
     args = parser.parse_args()
+    if args.acid303 and args.moog_house:
+        parser.error("select one preset")
     elf = args.elf.resolve()
-    stack = int.from_bytes(args.image.read_bytes()[:4], "little")
+    image = args.image.read_bytes()
+    if args.app_offset < 0 or args.app_offset + 8 > len(image):
+        raise RuntimeError(f"{args.machine}: invalid application vector offset")
+    stack = int.from_bytes(image[args.app_offset:args.app_offset + 4], "little")
     if stack != 0x20040000:
         raise RuntimeError(f"{args.machine}: FlexRAM DTCM stack top {stack:#x}")
+    vector_addr = symbol_address(args.nm, elf,
+                                 r"^([0-9a-f]+) T board_vectors$")
+    expected_vector_addr = (0x60020000 if args.machine == "play-rt"
+                            else 0x60030000) + args.app_offset
+    if vector_addr != expected_vector_addr:
+        raise RuntimeError(f"{args.machine}: image vector address "
+                           f"{vector_addr:#x}, expected "
+                           f"{expected_vector_addr:#x} for app offset "
+                           f"{args.app_offset:#x}")
     status_addr = symbol_address(args.nm, elf,
                                  r"^([0-9a-f]+) 00000028 B g_status$")
     stable_addr = symbol_address(args.nm, elf,
@@ -190,6 +226,10 @@ def main():
                                r"^([0-9a-f]+) [0-9a-f]+ B g_u1$")
     track_addr = symbol_address(args.nm, elf,
                                 r"^([0-9a-f]+) 00000004 B g_track$")
+    ui_ctx_addr = symbol_address(args.nm, elf,
+                                 r"^([0-9a-f]+) 00000044 B g_ui_ctx$")
+    sound_state_addr = symbol_address(args.nm, elf,
+                                      r"^([0-9a-f]+) 0000102c B ui_sound_s$")
     encoder_addr = symbol_address(args.nm, elf,
                                   r"^([0-9a-f]+) 00000004 b click_count$")
     playing_addr = symbol_address(args.nm, elf,
@@ -210,6 +250,12 @@ def main():
                                   r"^([0-9a-f]+) 00000004 B hal_audio_isr_cycles_max$")
     guard_count_addr = symbol_address(args.nm, elf,
                                       r"^([0-9a-f]+) 00000004 b g_guard_count$")
+    seq_late_addr = symbol_address(args.nm, elf,
+                                   r"^([0-9a-f]+) 00000004 B g_seq_late$")
+    cache_active_addr = (symbol_address(
+        args.nm, elf,
+        r"^([0-9a-f]+) 00000001 B hal_cache_imx_dma_window_active$")
+        if args.require_cache else None)
     log = args.image.with_suffix(".integration.log").resolve()
     recording = args.image.with_suffix(".integration.wav").resolve()
     led_prefix = args.image.with_suffix(".integration-led").resolve()
@@ -240,6 +286,9 @@ def main():
                                      PLAY_EVE_SNAPSHOT=str(led_prefix),
                                      PLAY_EVE_SNAPSHOT_MAX="0"))
     midi_socket = None
+    midi_thread = None
+    midi_stop = threading.Event()
+    midi_packets = bytearray()
     try:
         greeting = proc.stdout.readline()
         if not greeting or "QMP" not in json.loads(greeting):
@@ -255,6 +304,20 @@ def main():
                 if time.monotonic() >= connect_deadline:
                     raise
                 time.sleep(0.05)
+        # USB MIDI clock is continuous during playback. Drain it throughout
+        # the run: otherwise the Unix socket fills after several seconds and
+        # QEMU's CPU thread blocks inside its USB IN completion.
+        midi_socket.settimeout(0.2)
+        def drain_midi():
+            while not midi_stop.is_set():
+                try:
+                    midi_packets.extend(midi_socket.recv(4096))
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+        midi_thread = threading.Thread(target=drain_midi, daemon=True)
+        midi_thread.start()
         deadline = time.monotonic() + 8.0
         status = b""
         while time.monotonic() < deadline:
@@ -264,6 +327,8 @@ def main():
             time.sleep(0.1)
         else:
             raise RuntimeError(f"{args.machine}: project status {status!r}")
+        if cache_active_addr is not None and memory(proc, cache_active_addr, 1) != b"\x01":
+            raise RuntimeError(f"{args.machine}: SDRAM cache policy did not activate")
         initial_leds = led_frame(led_path, args.machine)
         bank_cfg = int.from_bytes(memory(proc, 0x400ac044, 4), "little")
         bank_sel = int.from_bytes(memory(proc, 0x400ac040, 4), "little")
@@ -311,6 +376,38 @@ def main():
             raise RuntimeError(f"{args.machine}: Shift release not debounced")
         check_pads(proc, mode_addr, status_addr, track_addr, args.machine,
                    led_path, initial_leds)
+        if args.acid303 or args.moog_house:
+            # SOUND row on the section column; page 1 is the preset list.
+            preset_name = "MOOG HOUSE" if args.moog_house else "ACID 303"
+            click(proc, 1429, 602)
+            if u32(proc, mode_addr) != 4:
+                raise RuntimeError(f"{args.machine}: SOUND mode was ignored")
+            if u32(proc, ui_ctx_addr + 44) == 0:
+                click(proc, 117, 410)  # confirm WAVETABLE on engine page
+            if u32(proc, ui_ctx_addr + 44) == 2:
+                click(proc, 234, 410)  # PREV: CORE -> PRESETS
+            if u32(proc, ui_ctx_addr + 44) != 1:
+                raise RuntimeError(f"{args.machine}: preset page did not open "
+                                   f"(page={u32(proc, ui_ctx_addr + 44)}, "
+                                   f"status={memory(proc, status_addr, 40)!r})")
+            for _ in range(8 if args.moog_house else 2):
+                click(proc, 117, 294)  # advance preset carousel
+            click(proc, 117, 410)  # encoder push: load
+            if f"LOADED {preset_name}".encode() not in memory(proc, sound_state_addr, 0x102c):
+                status = memory(proc, status_addr, 40).split(b"\0", 1)[0]
+                sound = memory(proc, sound_state_addr, 0x102c)
+                strings = re.findall(rb"[ -~]{5,}", sound)
+                raise RuntimeError(f"{args.machine}: {preset_name} was not loaded; "
+                                   f"status={status!r}, sound={strings[:12]!r}")
+            click(proc, 1429, 533)  # back to STEP
+            if u32(proc, mode_addr) != 0:
+                raise RuntimeError(f"{args.machine}: STEP mode was ignored")
+        if args.random_step:
+            # The fixture's first track is a wavetable. Right button 2 is
+            # RANDOMIZE; check the app consumed it before starting playback.
+            click(proc, 1425, 150)
+            if not memory(proc, status_addr, 40).startswith(b"RANDOMIZE"):
+                raise RuntimeError(f"{args.machine}: STEP randomize was ignored")
         check_knobs(proc, knob_addr, args.machine)
         pointer(proc, 117, 410)
         before = int.from_bytes(memory(proc, encoder_addr, 4), "little",
@@ -321,6 +418,8 @@ def main():
                                signed=True)
         if after != before + 1:
             raise RuntimeError(f"{args.machine}: encoder count {before} -> {after}")
+        if u32(proc, seq_late_addr) != 0:
+            raise RuntimeError(f"{args.machine}: late sequencer events counted while stopped")
         # Moth's transport key is the middle button below the screen.
         pointer(proc, 340, 410)
         for down in (True, False):
@@ -328,18 +427,15 @@ def main():
                 {"type": "btn", "data": {"button": "left", "down": down}}
             ]}})
             time.sleep(.3)
-        time.sleep(4)
+        time.sleep(args.play_seconds)
         playing = int.from_bytes(memory(proc, playing_addr, 4), "little")
         if playing != 1:
             raise RuntimeError(f"{args.machine}: Play key did not start transport")
-        midi_socket.settimeout(.2)
-        packets = bytearray()
-        midi_deadline = time.monotonic() + 2.0
-        while time.monotonic() < midi_deadline:
-            try:
-                packets.extend(midi_socket.recv(4096))
-            except socket.timeout:
-                pass
+        late = u32(proc, seq_late_addr)
+        if late:
+            raise RuntimeError(f"{args.machine}: {late} late sequencer events during playback")
+        time.sleep(0.3)
+        packets = bytes(midi_packets)
         if bytes.fromhex("0f fa 00 00") not in packets or \
                 bytes.fromhex("0f f8 00 00") not in packets:
             raise RuntimeError(f"{args.machine}: USB transport/clock output missing")
@@ -368,16 +464,14 @@ def main():
             if time.monotonic() >= stop_deadline:
                 raise RuntimeError(f"{args.machine}: Play key did not stop transport")
             time.sleep(.1)
-        packets = bytearray()
-        midi_deadline = time.monotonic() + 1.0
-        while time.monotonic() < midi_deadline:
-            try:
-                packets.extend(midi_socket.recv(4096))
-            except socket.timeout:
-                pass
+        time.sleep(0.3)
+        packets = bytes(midi_packets)
         if bytes.fromhex("0f fc 00 00") not in packets:
             raise RuntimeError(f"{args.machine}: USB Stop output missing")
     finally:
+        midi_stop.set()
+        if midi_thread is not None:
+            midi_thread.join(timeout=1.0)
         if midi_socket is not None:
             midi_socket.close()
         proc.terminate()

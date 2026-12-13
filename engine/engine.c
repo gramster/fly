@@ -179,9 +179,11 @@ int engine_init(engine_t *e, const engine_config_t *cfg)
 
     if (!e || !cfg) return -1;
     engine_float_mode();
-    /* The nearest-index sine table lives in SRAM and is rebuilt from its
-     * quarter wave here, before any voice can read it. */
+#if !(defined(__arm__) && PLAY && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)))
+    /* M7 Play uses the 1024-point table in DTCM for every fast sine
+     * lookup. Avoid building an unused 16 KiB table in external RAM. */
     dsp_sine_table4096_init();
+#endif
     if (cfg->max_voices == 0 || cfg->max_voices > ENGINE_MAX_VOICES) return -1;
     if (cfg->sample_rate < 8000.0f || cfg->sample_rate > 192000.0f) return -1;
     if (engine_type_count() <= 0) return -1;

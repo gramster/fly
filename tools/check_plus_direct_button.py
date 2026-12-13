@@ -39,6 +39,10 @@ def main():
                                  r"^([0-9a-f]+) 00000028 B g_status$")
     edges_addr = symbol_address(args.nm, args.elf,
                                 r"^([0-9a-f]+) 00000004 b direct_events$")
+    elapsed_addr = symbol_address(args.nm, args.elf,
+                                  r"^([0-9a-f]+) 00000008 b elapsed_us$")
+    pressed_addr = symbol_address(args.nm, args.elf,
+                                  r"^([0-9a-f]+) 00000004 b pressed\.6$")
     recording = args.image.with_suffix(".direct-button.wav").resolve()
     command = [str(args.qemu.resolve()), "-M", "play-plus,audiodev=play",
                "-audiodev", f"wav,id=play,path={recording}",
@@ -73,13 +77,44 @@ def main():
         await_count(proc, edges_addr, 2)
         if int.from_bytes(memory(proc, 0x401b8008, 4), "little") & (1 << 20):
             raise RuntimeError("Play+ GPIO1_IO20 stayed high on release")
+        if int.from_bytes(memory(proc, 0x401b8000, 4), "little") & (1 << 27):
+            raise RuntimeError("Short press unexpectedly requested power off")
+        key(proc, True)
+        await_count(proc, edges_addr, 3)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if int.from_bytes(memory(proc, pressed_addr, 4), "little"):
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError("Moth did not consume the power-button press")
+        start_us = int.from_bytes(memory(proc, elapsed_addr, 8), "little")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            held_us = int.from_bytes(memory(proc, elapsed_addr, 8), "little") - start_us
+            if held_us >= 1_100_000:
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError(f"Emulated long press reached only {held_us} us")
+        key(proc, False)
+        await_count(proc, edges_addr, 4)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if int.from_bytes(memory(proc, 0x401b8000, 4), "little") & (1 << 27):
+                break
+            time.sleep(.05)
+        else:
+            pressed = int.from_bytes(memory(proc, pressed_addr, 4), "little")
+            dr = int.from_bytes(memory(proc, 0x401b8000, 4), "little")
+            raise RuntimeError(f"Power-off latch unchanged: pressed={pressed}, GPIO_DR={dr:08x}")
         reply(proc, {"execute": "quit"})
         proc.wait(timeout=10)
     finally:
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=10)
-    print("play-plus: direct GPIO1_IO20 press and release reached SDK input")
+    print("play-plus: short press stayed on; long press requested power off")
 
 
 if __name__ == "__main__":

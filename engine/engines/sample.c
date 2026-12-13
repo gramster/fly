@@ -2032,6 +2032,19 @@ ENGINE_RAMFUNC_HI static void sample_linear_render(void *state, float *restrict 
     const float gstep = v->env_step * scale;
     (void)params;
 
+#if PLAY && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)) && !defined(SAMPLE_M7_REFERENCE)
+    /* Unity pitch with a zero Q15 interpolation weight. The bottom
+     * eight bits never enter the interpolation, but survive the block. */
+    if (inc == (1u << 23) && !(ph & 0x007fff00u)) {
+        for (uint32_t i = 0; i < frames; ++i) {
+            out[i] += (float)s_scratch[ph >> 23] * g;
+            g += gstep;
+            ph += inc;
+        }
+        v->blk_phase = ph;
+        return;
+    }
+#endif
 #if defined(__arm__)
     if (frames >= 2u) {
         register float *r_out __asm__("r1") = out;

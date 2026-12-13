@@ -132,7 +132,7 @@ static void k2_t_set_mix(int tr, uint8_t dom, float v)
     else if (dom == CMD_DOMAIN_SEND_A) s_k2m.sa = v;
     else if (dom == CMD_DOMAIN_SEND_B) s_k2m.sb = v;
 }
-static void k2_t_aud(void) { s_k2m.aud_calls++; }
+static void k2_t_aud(int track) { (void)track; s_k2m.aud_calls++; }
 static int k2_t_seq_cmd(uint8_t ty, uint8_t sc, uint8_t dm,
                         uint16_t a, uint16_t b, float val)
 {

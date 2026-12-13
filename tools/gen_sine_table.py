@@ -65,7 +65,11 @@ def main() -> None:
     lines += [
         "/* Nearest-index sine for the FM and drum per-sample loops.  The link",
         " * script keeps this in SRAM, so a read is one shift and one load. */",
+        "#if defined(__arm__) && PLAY && !defined(LIBPLAY_BOARD_RT) && !defined(LIBPLAY_BOARD_PLUS)",
+        "ENGINE_SDRAM float dsp_sine_table4096[DSP_SINE_TABLE4096_SIZE];",
+        "#else",
         "float dsp_sine_table4096[DSP_SINE_TABLE4096_SIZE];",
+        "#endif",
         "",
         "/* sin(pi) is 1.224646799e-16 in double, not 0, so index 2048 is the",
         " * one entry the odd symmetry cannot produce.  Keeping the literal",

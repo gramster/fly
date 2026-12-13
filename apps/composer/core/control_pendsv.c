@@ -124,7 +124,12 @@ void control_pendsv(void)
                                               memory_order_acquire);
 
         switch (c.type) {
-        case CMD_SEQ_START:
+        case CMD_SEQ_START: {
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+            /* Audio can preempt PendSV at any point. Keep the sequencer
+             * clock and FIFO consumer together until STEP is ready. */
+            atomic_store_explicit(&g_start_preparing, 1u, memory_order_seq_cst);
+#endif
             seq_locate(&g_la.seq, 0u);
             seq_start(&g_la.seq);
             play_set_running(&g_play, 1);
@@ -137,11 +142,28 @@ void control_pendsv(void)
              * first events unthrottled. */
             seq_la_start_ramp(&g_la, SEQ_LA_START_RAMP_ONS,
                               SEQ_LA_START_RAMP_BLOCKS);
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+            /* PendSV runs below audio DMA. The published audio block
+             * has already drained, so align reset and STEP to the next
+             * block, sampling after the session setup above. */
+            uint32_t first = g_audio_block;
+#if defined(COMPOSER_TEST_START_PREEMPT)
+            /* Force audio between the block selection and publication. */
+            uint32_t callbacks = g_audio_callbacks;
+            for (unsigned spin = 0; spin < 2000000u &&
+                 g_audio_callbacks == callbacks; ++spin) {}
+#endif
+            (void)seq_la_reset(&g_la, first);
+            step_play_start(g_step_play, &g_la, proj_get(), first);
+            atomic_store_explicit(&g_start_preparing, 0u, memory_order_release);
+#else
             (void)seq_la_reset(&g_la, audio);
             step_play_start(g_step_play, &g_la, proj_get(),
                             seq_la_audio_block_now(&g_la));
+#endif
             did_reset = 1;
             break;
+        }
         case CMD_SEQ_STOP:
             seq_stop(&g_la.seq);
             seq_locate(&g_la.seq, 0u);

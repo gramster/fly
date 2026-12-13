@@ -8,7 +8,7 @@
 #include "fastmath.h"
 #include "rng.h"
 
-#if defined(PLAY) && PLAY
+#if defined(__arm__) && defined(PLAY) && PLAY
 #define MOD_RAMFUNC __attribute__((section(".ramfunc")))
 #else
 #define MOD_RAMFUNC

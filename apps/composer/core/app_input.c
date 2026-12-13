@@ -738,7 +738,7 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
             g_u1_trk_base_vol[g_track] = vol;
             g_u1.track_vol[g_track] = (uint8_t)tv;
             proj_get()->track[g_track].level = vol;
-            u1_apply_track_audibility();
+            u1_apply_track_audibility_one(g_track);
             u3_record_autom(g_track, PROJ_DEST_LEVEL, 0, n);
         } else if (hl == 1) {
             float pan = (g_engine.tracks[g_track].pan + 1.0f) * 0.5f;
@@ -1016,8 +1016,8 @@ const ui_settings_sys_ops_t s_u4_settings_sys_ops = {
     .fw_flash = u4_settings_fw_flash
 };
 
-/* libplay v0.3.2 owns the TCA8418 INT and bounds hal_keypad_poll() to
- * 1 ms.  The old app-side INT gate and 32-error disable are gone. */
+/* The RT keypad backend bounds each poll and drains FIFO events over
+ * subsequent passes when the bus is slow. */
 UI_SIZE void keypad_poll_limited(void)
 {
     (void)hal_keypad_poll();
@@ -1247,11 +1247,20 @@ UI_SIZE void pad_event(const hal_event *ev)
         int rc;
 
         if (!pat) return;
-        if (gen_board_carousel_open() || gen_board_active(g_track)) {
-            /* Generator modes and the SOURCE carousel are read-only on the
-             * step pads: switch to STEP source to manually edit the grid. */
-            if (!down) g_u1.held_main_pads[row][col] = 0;
-            s_pad_step[row][col] = 0;
+        if (gen_board_carousel_open()) return;
+        if (gen_board_active(g_track)) {
+            /* A generated cell toggles its USER_LOCK on press. The source
+             * carousel alone owns the pads while it is open. */
+            if (down) {
+                int locked = gen_board_pad(g_track, row, abs_step, pat,
+                                           is_sample, u1_step_undo, NULL);
+                if (locked >= 0) {
+                    proj_mark_dirty();
+                    u2_request_pat_sync(g_track);
+                    step_lane_publish(&g_u1, g_track, -1);
+                    g_ui_sent_sig = 0;
+                }
+            }
             return;
         }
         g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
@@ -1393,7 +1402,7 @@ UI_SIZE void pad_event(const hal_event *ev)
         if (row == 3) {
             if (down) g_u1.mix_mom_mute_mask |= bit;
             else g_u1.mix_mom_mute_mask &= (uint16_t)~bit;
-            u1_apply_track_audibility();
+            u1_apply_track_audibility_one(col);
             g_ui_sent_sig = 0;
             return;
         }
@@ -1426,7 +1435,7 @@ UI_SIZE void pad_event(const hal_event *ev)
             proj_get()->track[col].level = g_u1_trk_base_vol[col];
             g_u1.track_vol[col] = (uint8_t)(tv < 0 ? 0 : (tv > 127 ? 127 : tv));
             g_u1.hl_index = 0;
-            u1_apply_track_audibility();
+            u1_apply_track_audibility_one(col);
             /* The fader is the volume slider: the popup carries the level in
              * dB and percent, the same string the MIX hero can show. */
             composer_level_text(g_u1_trk_base_vol[col], lv, sizeof lv);
@@ -1694,6 +1703,38 @@ UI_SIZE static int u1_clear_page(const u4_mode_ops_t *mops, int has_mops)
 UI_SIZE void button_event(const hal_event *ev)
 {
     int down = ev->value != 0;
+
+#ifndef SIM_BUILD
+    /* The SDK owns the physical button mapping and latch. Moth owns the
+     * gesture and the decision to flush project writes before power-off. */
+    if ((int)ev->id == hal_power_button_id()) {
+        static uint32_t pressed_ms;
+        static int pressed;
+        if (down) {
+            pressed = 1;
+            pressed_ms = hal_millis();
+            u3_toast("POWER", "HOLD 1 SEC TO OFF");
+        } else if (pressed) {
+            uint32_t held_ms = hal_millis() - pressed_ms;
+            pressed = 0;
+            if (held_ms >= 1000u) {
+                int rc;
+                if (g_sd_mount_result == 0 && hal_sd_ready() &&
+                    fat32_sync(&g_fs) != 0) {
+                    u3_toast("POWER OFF PAUSED", "SD SYNC FAILED");
+                    g_ui_sent_sig = 0;
+                    return;
+                }
+                hal_audio_amp(0);
+                rc = hal_power_off();
+                if (rc != 0) u3_toast("POWER OFF FAILED", "RETRY BUTTON");
+                else u3_toast("POWER OFF", "REQUESTED");
+            }
+        }
+        g_ui_sent_sig = 0;
+        return;
+    }
+#endif
 
     /* Any key or button press ends the value takeover at once: the user
      * has moved on, and while the takeover holds a full-page FM overlay

@@ -1243,7 +1243,7 @@ See [section 18.3](#183-the-rec-set-page).
 |---|---|
 | K1 **ROOT** | the project's root note (C to B): the one root for the scale keyboard, STEP and the generators |
 | K2 **SCALE** | the project's one scale (chromatic is the default). Each track's SCALE knob only chooses to LOCK to it or play CHROM. |
-| K3 **AUTOSAVE** | ON or OFF: keep the live background snapshot current after changes |
+| K3 **AUTOSAVE** | Keeps the live background snapshot current after changes. To keep OFF after restarting, turn it off and press SAVE for this project. |
 | K4 **RESET** | **factory reset**. Push once to arm (the tile reads `CONFIRM?`), push again to run. |
 
 Below the four dials, the page shows read-only information as text:

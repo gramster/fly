@@ -107,7 +107,7 @@ static void test_dirty_vs_idle_cadences(void)
     CHECK((due & MAIN_DUE_UI_BUILD) != 0u, "idle UI_BUILD runs at +100 ms");
 }
 
-static void test_ui_streaming_preempts_heavy_tasks(void)
+static void test_ui_streaming_keeps_led_cadence(void)
 {
     main_sched_t s;
     main_sched_state_t st = { 0 };
@@ -118,14 +118,17 @@ static void test_ui_streaming_preempts_heavy_tasks(void)
     st.ui_dirty = true;
     st.led_dirty = true;
 
-    /* Even 1000 ms later, while streaming is active, ONLY UI_CHUNK + fast I/O run. */
+    /* An overdue LED frame runs despite a long EVE command stream. */
     due = main_sched_poll(&s, 5000u, &st);
     CHECK((due & MAIN_DUE_INPUT) != 0u, "input keeps running during stream");
-    CHECK((due & MAIN_DUE_UI_CHUNK) != 0u, "UI_CHUNK runs while streaming");
-    CHECK((due & (MAIN_DUE_LED | MAIN_DUE_UI_BUILD |
-                  MAIN_DUE_TELEM | MAIN_DUE_BG)) == 0u,
+    CHECK((due & MAIN_DUE_LED) != 0u, "LED playhead runs during stream");
+    CHECK(heavy_count(due) == 1, "LED remains the only heavy task");
+    due = main_sched_poll(&s, 5000u, &st);
+    CHECK((due & MAIN_DUE_UI_CHUNK) != 0u,
+          "UI_CHUNK resumes on the next pass");
+    CHECK((due & (MAIN_DUE_UI_BUILD | MAIN_DUE_TELEM | MAIN_DUE_BG)) == 0u,
           "other heavy tasks defer while ui_streaming is active");
-    CHECK(heavy_count(due) == 1, "only UI_CHUNK runs as heavy task");
+    CHECK(heavy_count(due) == 1, "UI_CHUNK remains the only heavy task");
 }
 
 static void test_bg_yield_and_starvation_cap(void)
@@ -233,7 +236,7 @@ int main(void)
 {
     test_cadence_and_single_heavy_cap();
     test_dirty_vs_idle_cadences();
-    test_ui_streaming_preempts_heavy_tasks();
+    test_ui_streaming_keeps_led_cadence();
     test_bg_yield_and_starvation_cap();
     test_uint32_wraparound();
     test_led_never_starves_ui_under_load();

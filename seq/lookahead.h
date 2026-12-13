@@ -24,9 +24,8 @@
  * 16 tracks x 8-note chord candidates = 128 note-ons per block.
  * Previous note-offs from earlier blocks = 128 note-offs.
  * Worst-case unratcheted events per block = 256.
- * Across the lookahead window (SEQ_LA_BLOCKS = 4 blocks ahead + 1 in flight):
- * 5 x 256 = 1280 events.  Ratchets (up to 4x) increase this further.
- * SEQ_LA_FIFO is 1536: the 1280 bound plus 20% for ratchets.
+ * Allow 256 events per block ahead, one block in flight and a further
+ * 256 slots for note-offs. Ratchets can increase demand beyond this.
  * SEQ_LA_OFF_HEADROOM reserves 256 entries exclusively for note-offs, so a
  * note-off can never be dropped (at most 16 tracks x 8 notes = 128 notes can
  * ever sound concurrently).
@@ -37,8 +36,15 @@
 
 #include "seq.h"
 
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+/* Three 128-frame callbacks of coverage. The M7 has space in DTCM
+ * for a 2048-entry FIFO with mask-based indexing. */
+#define SEQ_LA_BLOCKS 6
+#define SEQ_LA_FIFO 2048
+#else
 #define SEQ_LA_BLOCKS 4
 #define SEQ_LA_FIFO 1536
+#endif
 #define SEQ_LA_OFF_HEADROOM 256
 /* First-play ramp: two note-ons per 64-frame block for ~186 ms.  The first
  * callback therefore starts at most four voices instead of every track's
@@ -55,7 +61,7 @@
 /* Per-block ring (tick_at_block): one block in flight plus SEQ_LA_BLOCKS. */
 #define SEQ_LA_SNAPSHOTS (SEQ_LA_BLOCKS + 1)
 
-_Static_assert(SEQ_LA_FIFO >= (SEQ_LA_BLOCKS + 1) * 256,
+_Static_assert(SEQ_LA_FIFO >= (SEQ_LA_BLOCKS + 1) * 256 + SEQ_LA_OFF_HEADROOM,
                "Lookahead FIFO size must cover worst-case chords across window");
 _Static_assert(SEQ_LA_OFF_HEADROOM >= SEQ_MAX_TRACKS * SEQ_MAX_CANDIDATES,
                "Headroom must guarantee note-offs are never dropped");

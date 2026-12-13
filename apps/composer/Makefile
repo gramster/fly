@@ -15,6 +15,8 @@ COMPOSER_DIRS := core frame pages control patch
 CROSS ?= arm-none-eabi-
 export CROSS
 include $(LIBPLAY_DIR)/libplay/app.mk
+# M7 Play cards commonly use exFAT; K66 keeps its tested FAT32-only build.
+LP_IMX_FATFS := $(if $(filter -DLIBPLAY_BOARD_RT -DLIBPLAY_BOARD_PLUS,$(EXTRA_CFLAGS)),1,0)
 include $(LIBPLAY_DIR)/libplay/boards/imx/app_sources.mk
 
 APP_INC := -I$(ROOT) -I$(ROOT)/engine -I$(ROOT)/seq -I$(ROOT)/seq/gen \
@@ -53,6 +55,9 @@ APP_CFLAGS += -include $(ROOT)/apps/composer/core/abi_stamp_tu.h
 APP_CFLAGS += $(if $(filter 1,$(UI_BT_FONTS)),-DUI_BT_BOARD_FONTS=1,)
 APP_CFLAGS += $(if $(filter 1,$(UI_FONT_COMPRESSED)),-DUI_FONT_COMPRESSED=1,)
 APP_CFLAGS += $(if $(filter 1,$(PLAY)),-DPLAY=1,)
+ifneq ($(filter -DLIBPLAY_BOARD_RT -DLIBPLAY_BOARD_PLUS,$(EXTRA_CFLAGS)),)
+APP_CFLAGS += -DWT_TABLES_OCRAM=1
+endif
 APP_CFLAGS += $(if $(filter 1,$(COVERAGE)),-DUI_FONT_COVERAGE=1,)
 
 FONT_SRC := $(if $(filter 1,$(UI_FONT_COMPRESSED)),\
@@ -111,9 +116,15 @@ LP_IMX_OBJ := $(call lpobj,$(LP_IMX_SRC))
 LP_IMX_STARTUP_OBJ := $(LPB)/libplay/boards/imx/startup_app.o
 LP_IMX_MIDI_OBJ := $(LPB)/imx/midi_port.o
 
-$(LP_IMX_STARTUP_OBJ): $(LIBPLAY_DIR)/libplay/boards/imx/startup_app.S
+# Keep the tested RT instruction-cache policy, leaving data DMA uncached.
+ifneq ($(filter -DLIBPLAY_BOARD_RT,$(EXTRA_CFLAGS)),)
+ifeq ($(filter -DLIBPLAY_IMX_SDRAM_CACHE%,$(EXTRA_CFLAGS)),)
+M7_STARTUP_FLAGS := -DLIBPLAY_IMX_ICACHE_ONLY=1
+endif
+endif
+$(LP_IMX_STARTUP_OBJ): $(LIBPLAY_DIR)/libplay/boards/imx/startup_app.S Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CPUFLAGS) $(EXTRA_CFLAGS) -c $< -o $@
+	$(CC) $(CPUFLAGS) $(EXTRA_CFLAGS) $(M7_STARTUP_FLAGS) -c $< -o $@
 
 # Moth requires USB MIDI, so this variant must link its USB transport.
 $(LP_IMX_MIDI_OBJ): $(LIBPLAY_DIR)/$(LP_IMX_MIDI_PORT_SRC)
@@ -161,11 +172,16 @@ m7-link-rt:
 	$(MAKE) m7-link LPB=build/lp_m7_rt \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_RT_CFLAGS) \
 		M7_ORIGIN=$(LP_IMX_RT_APP_ORIGIN) M7_FLASH_LENGTH=$(LP_IMX_RT_FLASH_LENGTH)
+m7-link-rt-stock-boot:
+	$(MAKE) m7-link LPB=build/lp_m7_rt_stock_boot \
+		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_RT_CFLAGS) \
+		M7_ORIGIN=$(LP_IMX_RT_STOCK_BOOT_APP_ORIGIN) \
+		M7_FLASH_LENGTH=$(LP_IMX_RT_STOCK_BOOT_FLASH_LENGTH)
 m7-link-plus:
 	$(MAKE) m7-link LPB=build/lp_m7_plus \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_PLUS_CFLAGS) \
 		M7_ORIGIN=$(LP_IMX_PLUS_APP_ORIGIN) M7_FLASH_LENGTH=$(LP_IMX_PLUS_FLASH_LENGTH)
-.PHONY: m7-link-rt m7-link-plus
+.PHONY: m7-link-rt m7-link-rt-stock-boot m7-link-plus
 
 # Offline update-format candidates. The SDK packager checks the ELF origin,
 # binary/vector match, FlexRAM stack, reset vector and flash window. These
@@ -176,13 +192,21 @@ m7-package-rt: m7-link-rt
 		--elf build/lp_m7_rt/composer.elf --input build/lp_m7_rt/composer.bin \
 		$(if $(RT_STOCK_PPF),--stock-play-ppf "$(RT_STOCK_PPF)") \
 		--output build/lp_m7_rt/PolyendPlay_MothRT.ppf
+m7-package-rt-stock-boot: m7-link-rt-stock-boot
+	@test -n "$(RT_STOCK_PPF)" || { echo "RT_STOCK_PPF is required for the physical RT boot layout"; exit 1; }
+	$(OBJCOPY) -O binary build/lp_m7_rt_stock_boot/composer.elf build/lp_m7_rt_stock_boot/composer.bin
+	$(PYTHON) $(LIBPLAY_DIR)/tools/make_m7_image.py --board rt \
+		--elf build/lp_m7_rt_stock_boot/composer.elf \
+		--input build/lp_m7_rt_stock_boot/composer.bin \
+		--stock-play-ppf "$(RT_STOCK_PPF)" --rt-stock-boot \
+		--output build/lp_m7_rt_stock_boot/PolyendPlay_MothRT.ppf
 m7-package-plus: m7-link-plus
 	$(OBJCOPY) -O binary build/lp_m7_plus/composer.elf build/lp_m7_plus/composer.bin
 	$(PYTHON) $(LIBPLAY_DIR)/tools/make_m7_image.py --board plus \
 		--elf build/lp_m7_plus/composer.elf --input build/lp_m7_plus/composer.bin \
 		$(if $(PLUS_STOCK_PPF),--stock-plus-ppf "$(PLUS_STOCK_PPF)") \
 		--output build/lp_m7_plus/PlayPlus_Moth.ppf
-.PHONY: m7-package-rt m7-package-plus
+.PHONY: m7-package-rt m7-package-rt-stock-boot m7-package-plus
 
 # Verify the packaged HEX using PlayEmu's independent extractor, then boot the
 # extracted application through the same full-app project/audio/UI gate.
@@ -198,6 +222,18 @@ m7-package-integration-rt: m7-package-rt $(ROOT)/build/qemu-project.img
 		--elf build/lp_m7_rt/composer.elf \
 		--image build/lp_m7_rt/package-extract/play-rt.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
+m7-package-integration-rt-stock-boot: m7-package-rt-stock-boot $(ROOT)/build/qemu-project.img
+	@mkdir -p build/lp_m7_rt_stock_boot/package-extract
+	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_rt_stock_boot/PolyendPlay_MothRT.ppf \
+		build/lp_m7_rt_stock_boot/package-extract
+	$(PYTHON) $(ROOT)/tools/check_padded_image.py \
+		build/lp_m7_rt_stock_boot/composer.bin \
+		build/lp_m7_rt_stock_boot/package-extract/play-rt.bin --app-offset 0x400
+	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
+		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-rt \
+		--elf build/lp_m7_rt_stock_boot/composer.elf \
+		--image build/lp_m7_rt_stock_boot/package-extract/play-rt.bin \
+		--app-offset 0x400 --sd-card $(ROOT)/build/qemu-project.img
 m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-project.img
 	@test -n "$(PLUS_STOCK_PPF)" || { echo "PLUS_STOCK_PPF is required for the stock-layout integration gate"; exit 1; }
 	@mkdir -p build/lp_m7_plus/package-extract
@@ -209,7 +245,7 @@ m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-project.img
 		--elf build/lp_m7_plus/composer.elf \
 		--image build/lp_m7_plus/package-extract/play-plus.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: m7-package-integration-rt m7-package-integration-plus
+.PHONY: m7-package-integration-rt m7-package-integration-rt-stock-boot m7-package-integration-plus
 
 # Raw application binaries are for PlayEmu development only. The production
 # update container and physical-board safety checks have not been defined.
@@ -236,7 +272,9 @@ $(ROOT)/build/qemu-card/COMPOSER.SYN: $(ROOT)/tools/make_qemu_project.c \
 	$(MAKE) -C $(ROOT) build/make_qemu_project
 	@mkdir -p $(ROOT)/build/qemu-card
 	$(ROOT)/build/make_qemu_project $@
-$(ROOT)/build/qemu-project.img: $(ROOT)/build/qemu-card/COMPOSER.SYN
+$(ROOT)/build/qemu-project.img: $(ROOT)/build/qemu-card/COMPOSER.SYN \
+                               $(wildcard $(ROOT)/presets/banks/*.BNK)
+	cp $(ROOT)/presets/banks/*.BNK $(ROOT)/build/qemu-card/
 	$(PLAYEMU_MK_SD) $(ROOT)/build/qemu-card $@
 $(ROOT)/build/qemu-sample-card/COMPOSER.SYN: $(ROOT)/tools/make_qemu_project.c \
                                             $(wildcard $(ROOT)/model/*.c) \
@@ -457,6 +495,11 @@ SIZE_OPT_OBJ := $(filter $(LPB)/composer/ui/%,$(APP_OBJ)) \
 $(SIZE_OPT_OBJ): OPT_OVERRIDE := -Os
 
 # Both step_play and stepseq use -Os via SIZE_OPT_OBJ above.
+
+# Rebuild existing i.MX trees when the default table placement changes.
+ifeq ($(LP_IMX_FATFS),1)
+$(LPB)/composer/engine/engines/wavetable_table.o: Makefile
+endif
 
 $(LPB)/composer/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)

@@ -17,9 +17,9 @@
  * and symmetric detune.  The mix goes straight into the amp envelopes: a
  * common filter for every engine comes later as its own section.
  *
- * Per-block prepare computes every division and table lookup; the render
- * loops have no divide, no call and no branch except the loop-invariant
- * noise/sub gates.  Envelopes are prepared once per block and linearly
+ * Per-block prepare computes the oscillator increments and selects frames.
+ * The M7 FREE shaper uses a hardware divide for drive normalization.
+ * Envelopes are prepared once per block and linearly
  * ramped in the loop, exactly like the other engines. */
 
 #define WT_VOICE_GAIN   0.35f
@@ -270,6 +270,12 @@ int wt_env_import(int track, const uint8_t *buf, int len)
 }
 
 
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+#define WT_M7 1
+#else
+#define WT_M7 0
+#endif
+
 /* tanh(x) ~ x(27 + x^2)/(27 + 9x^2), saturating past |x| = 3.  The
  * rational form is a standard Pad-type approximation from the literature;
  * the error is under 3 % inside the drive range, which the knob cannot
@@ -279,7 +285,11 @@ ENGINE_INLINE float wt_tanh(float x)
     float x2 = x * x;
 
     if (x2 > 9.0f) return x > 0.0f ? 1.0f : -1.0f;
-#if PLAY
+#if WT_M7
+    /* Use the M7 FPU. The K66 polynomial folds back at high drive and
+     * understates the divisor used to normalize the oscillator pair. */
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+#elif PLAY
     /* 3-term minimax polynomial for 1/(27 + 9*x^2) on x^2 in [0, 9]:
      * zero Flash table lookups and zero vdiv.f32 instructions in .ramfunc! */
     {
@@ -296,15 +306,29 @@ ENGINE_INLINE float wt_tanh(float x)
 /* One read from a voice frame array: shift, two int16 loads, one
  * interpolation (the voice keeps raw pointers, not wt_band_t, so the
  * struct fits the 384-byte voice slot). */
-ENGINE_INLINE float wt_read(const int16_t *data, uint32_t shift, uint32_t ph)
+ENGINE_INLINE float wt_read_raw(const int16_t *data, uint32_t shift, uint32_t ph)
 {
     uint32_t idx = ph >> shift;
     uint32_t frac = (ph >> (shift - 16u)) & 0xFFFFu;
+#if WT_M7 && defined(__ARM_FEATURE_UNALIGNED) && defined(__ARMEL__)
+    /* Each frame includes a wrapped endpoint. Fetch both halves with
+     * one word load, including at odd indices, without aliasing casts. */
+    uint32_t pair;
+    __builtin_memcpy(&pair, data + idx, sizeof pair);
+    int32_t a = (int16_t)pair;
+    int32_t c = (int32_t)pair >> 16;
+#else
     int32_t a = data[idx];
     int32_t c = data[idx + 1u];
+#endif
     int32_t v = a + (((c - a) * (int32_t)frac) >> 16);
 
-    return (float)v * (1.0f / 16384.0f);
+    return (float)v;
+}
+
+ENGINE_INLINE float wt_read(const int16_t *data, uint32_t shift, uint32_t ph)
+{
+    return wt_read_raw(data, shift, ph) * (1.0f / 16384.0f);
 }
 
 typedef struct {
@@ -950,7 +974,7 @@ static ENGINE_RAMFUNC void wt_free_mono_clean(void *state, float *restrict out,
 
     (void)p;
 #if PLAY
-    if (ra <= 1.05f) {
+    if (!WT_M7 && ra <= 1.05f) {
         const float r = ra * rb;
         const float l1r = l1 * r, l2r = l2 * r;
 
@@ -1190,7 +1214,7 @@ static ENGINE_RAMFUNC uint32_t wt_osc2_tanh(const int16_t *a, const int16_t *b,
 
     if (al == 0.0f || a == b) {
 #if PLAY
-        if (ra <= 1.05f) {
+        if (!WT_M7 && ra <= 1.05f) {
             const float r = ra * rb;
 
 #if defined(__arm__)
@@ -1285,7 +1309,7 @@ static ENGINE_RAMFUNC uint32_t wt_osc2_tanh(const int16_t *a, const int16_t *b,
         const float wb = l_s * al;
 
 #if PLAY
-        if (ra <= 1.05f) {
+        if (!WT_M7 && ra <= 1.05f) {
             const float r = ra * rb;
 
 #if defined(__arm__)
@@ -1759,6 +1783,62 @@ WT_LOOP(wt_sync, 1, ENGINE_FLASHFUNC)
 WT_LOOP(wt_ring, 2, ENGINE_FLASHFUNC)
 WT_LOOP(wt_xfm,  3, ENGINE_FLASHFUNC)
 
+#if WT_M7
+/* FREE unison with both frame crossfades engaged (e.g. Moog House).
+ * Keep one pair's phases and pitch ramps local for the entire block.
+ * The DTCM accumulator preserves the original per-sample addition order. */
+static ENGINE_RAMFUNC void wt_free_unison(void *state, float *restrict out,
+                                          uint32_t frames, const float *p)
+{
+    wt_voice_t *v = state;
+    float mix[ENGINE_BLOCK_FRAMES] = {0};
+    if (frames > ENGINE_BLOCK_FRAMES) {
+        wt_free_fallback(state, out, frames, p);
+        return;
+    }
+    const int16_t *a1 = v->o1_a, *b1 = v->o1_b;
+    const int16_t *a2 = v->o2_a, *b2 = v->o2_b;
+    uint32_t sh1 = v->o1_shift, sh2 = v->o2_shift;
+    float al1 = v->o1_alpha, al2 = v->o2_alpha;
+    /* Scaling by a power of two commutes with the frame crossfade. */
+    float l1 = v->l1_g * (1.0f / 16384.0f), l2 = v->l2_g * (1.0f / 16384.0f);
+    float ra = v->route_a, rb = v->route_b;
+    for (unsigned j = 0; j < v->uni_n; ++j) {
+        uint32_t q1 = v->ph1[j], q2 = v->ph2[j];
+        uint32_t i1 = v->inc1[j], i2 = v->inc2[j];
+        uint32_t s1 = (uint32_t)v->inc1_step[j], s2 = (uint32_t)v->inc2_step[j];
+        for (uint32_t i = 0; i < frames; ++i) {
+            float x1 = wt_read_raw(a1, sh1, q1), x2 = wt_read_raw(a2, sh2, q2);
+            x1 += (wt_read_raw(b1, sh1, q1) - x1) * al1;
+            x2 += (wt_read_raw(b2, sh2, q2) - x2) * al2;
+            i1 += s1;
+            i2 += s2;
+            q1 += i1;
+            q2 += i2;
+            mix[i] += wt_tanh(ra * (l1 * x1 + l2 * x2)) * rb;
+        }
+        v->ph1[j] = q1;
+        v->ph2[j] = q2;
+        v->inc1[j] = i1;
+        v->inc2[j] = i2;
+    }
+    float ug = wt_uni_gain_tab[v->uni_n >> 1];
+    float amp = v->amp_start * v->gain, astep = v->amp_step * v->gain;
+    uint32_t phs = v->ph_s, incs = v->inc_s;
+    for (uint32_t i = 0; i < frames; ++i) {
+        float s = mix[i] * ug;
+        if (v->sub_g > 0.0f) {
+            s += dsp_sine_u32(phs) * v->sub_g;
+            incs += (uint32_t)v->inc_s_step;
+            phs += incs;
+        }
+        out[i] += s * amp;
+        amp += astep;
+    }
+    v->ph_s = phs;
+}
+#endif
+
 static const engine_render_fn wt_leaves[4] = {
     wt_free_fallback, wt_sync, wt_ring, wt_xfm
 };
@@ -1767,6 +1847,11 @@ static const engine_render_fn wt_leaves[4] = {
 
 static ENGINE_RAMFUNC_HI engine_render_fn wt_select_compute(const wt_voice_t *v)
 {
+#if WT_M7
+    if (v->routing == 0u && v->uni_n > 1u && v->noise_g <= 0.0f &&
+        v->o1_alpha > 0.0f && v->o2_alpha > 0.0f)
+        return wt_free_unison;
+#endif
     if (__builtin_expect(v->routing == 0u && v->uni_n == 1u &&
                          v->noise_g <= 0.0f, 1)) {
         if (v->o1_alpha <= 0.0f && v->o2_alpha <= 0.0f && v->sub_g <= 0.0f)

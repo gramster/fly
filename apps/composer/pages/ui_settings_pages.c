@@ -12,6 +12,20 @@
 
 #include "midi_io.h"
 #include "seq/harmony/scales.h"
+#if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
+#include "play_hal.h"
+#include "hal_sai_imx.h"
+#include "lookahead.h"
+#include "composer_internal.h"
+extern volatile uint32_t g_seq_late;
+#if defined(COMPOSER_PERF_DIAG)
+extern volatile uint32_t g_seq_overdue_events, g_seq_empty_blocks;
+#endif
+extern volatile uint32_t g_control_count;
+extern seq_la_t g_la;
+extern uint32_t g_audio_wdt_resets;
+extern uint32_t g_audio_period_cycles;
+#endif
 
 #include <string.h>
 
@@ -85,12 +99,14 @@ static const set_row_t s_system_rows[] = {
     { "FW UPD",   "FIRMWARE UPDATE", UI_SET_FW_UPDATE,     SET_ACTION }
 };
 
+#if !defined(COMPOSER_PERF_DIAG) || (!defined(LIBPLAY_BOARD_RT) && !defined(LIBPLAY_BOARD_PLUS))
 static const set_row_t s_system_info[] = {
     { "SD FREE",  "SD FREE",    UI_SET_SD_FREE,    SET_INFO },
     { "SAMPLE",   "SAMPLE MEM", UI_SET_SAMPLE_MEM, SET_INFO },
     { "VERSION",  "VERSION",    UI_SET_VERSION,    SET_INFO },
     { "LOOP MAX", "LOOP MAX",   UI_SET_LOOP_MAX,   SET_INFO }
 };
+#endif
 
 static const set_page_t s_pages[SET_PAGE_COUNT] = {
     { "MIDI",   "T01",             s_midi_rows,    2u },
@@ -400,6 +416,60 @@ static __attribute__((noinline)) void row_value(const ui_ctx_t *c,
 static void system_info_draw(ui_ctx_t *c)
 {
     const ui_theme_t *t = ui_mode_theme_bt(c);
+#if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
+    char line[64];
+    hal_sai_imx_status_t sai;
+
+    if (!c || !c->dl || !t) return;
+    hal_sai_imx_snapshot(&sai);
+    ui_mode_rule(c->dl, t, 110);
+    ui_snprintf(line, sizeof line, "CB %u%%  ISR %u%%  DMA LATE %u",
+                (unsigned)(g_audio_period_cycles ?
+                    (uint64_t)hal_audio_cb_cycles_max * 100u /
+                    g_audio_period_cycles : 0u),
+                (unsigned)(g_audio_period_cycles ?
+                    (uint64_t)hal_audio_isr_cycles_max * 100u /
+                    g_audio_period_cycles : 0u),
+                (unsigned)sai.total_late_refills);
+    gfx_text(c->dl, UI_MODE_X, 121, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+    ui_snprintf(line, sizeof line, "SAI ERR %u  LAST CODE %u  RUN %u C%u",
+                (unsigned)sai.total_errors,
+                (unsigned)sai.last_error_total, (unsigned)sai.running,
+                (unsigned)((*(volatile uint32_t *)(uintptr_t)0xe000ed14u >> 16) & 1u));
+    gfx_text(c->dl, UI_MODE_X, 138, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+    ui_snprintf(line, sizeof line, "SEQ LATE %u  AUDIO RESETS %u",
+                (unsigned)g_seq_late, (unsigned)g_audio_wdt_resets);
+    gfx_text(c->dl, UI_MODE_X, 155, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+    /* A positive gap means the control producer is behind the audio drain;
+     * a negative gap is the number of lookahead blocks already prepared. */
+    uint32_t audio_block = atomic_load_explicit(&g_la.audio,
+                                                 memory_order_acquire);
+    uint32_t produced = atomic_load_explicit(&g_la.produced,
+                                              memory_order_acquire);
+    uint32_t dropped = atomic_load_explicit(&g_la.dropped,
+                                             memory_order_relaxed);
+    ui_snprintf(line, sizeof line, "P%u GAP %d DROP %u LATE %u/%u",
+                (unsigned)g_control_count,
+                (int32_t)(audio_block + 1u - produced),
+                (unsigned)dropped, (unsigned)g_seq_overdue_events,
+                (unsigned)g_seq_empty_blocks);
+    gfx_text(c->dl, UI_MODE_X, 172, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+    {
+        ui_snprintf(line, sizeof line, "LOOP MAX %u MS  %s",
+                    (unsigned)ui_settings_loop_max_ms(), ui_settings_loop_op());
+    }
+    gfx_text(c->dl, UI_MODE_X, 189, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+    /* Compare the UI's Play flag with the control sequencer after Stop.
+     * A mismatch identifies an unprocessed Stop; surviving voices with
+     * both flags clear point to a missed note-off or release path. */
+    ui_snprintf(line, sizeof line, "UI %u SEQ %u CMD %u Q %u V %u",
+                (unsigned)(g_playing != 0),
+                (unsigned)(g_la.seq.running != 0),
+                (unsigned)g_drops,
+                (unsigned)cmd_ring_pending(&g_seq_cmd),
+                (unsigned)engine_active_voices(&g_engine));
+    gfx_text(c->dl, UI_MODE_X, 206, UI_FONT_BT_9, t->ink, line, UI_ROLE_INK);
+#else
     char val[24];
 
     if (!c || !c->dl || !t) return;
@@ -415,6 +485,7 @@ static void system_info_draw(ui_ctx_t *c)
                  s_system_info[i].label, UI_ROLE_GREY);
         gfx_text(c->dl, x, y + 12, UI_FONT_BT_11, t->ink, val, UI_ROLE_INK);
     }
+#endif
 }
 
 static float row_norm(const ui_ctx_t *c, const set_row_t *r)

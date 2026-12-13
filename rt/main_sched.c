@@ -54,8 +54,18 @@ uint32_t main_sched_poll(main_sched_t *s, uint32_t now_ms,
         s->last_mirror_ms = now_ms;
     }
 
-    /* Tier 2/3: at most one heavy SPI/EVE/SD task per main-loop pass. */
+    /* Tier 2/3: at most one heavy task per main-loop pass. LED frames use
+     * LPSPI4 DMA, separate from the EVE's LPSPI3 command stream. A long UI
+     * stream must not freeze the pad playhead. */
     if (cfg->ui_streaming) {
+        led_period = cfg->led_dirty ? MAIN_SCHED_LED_DIRTY_MS :
+                                      MAIN_SCHED_LED_IDLE_MS;
+        if ((uint32_t)(now_ms - s->last_led_ms) >= led_period) {
+            due |= MAIN_DUE_LED;
+            s->last_led_ms = now_ms;
+            s->last_heavy_due = MAIN_DUE_LED;
+            return due;
+        }
         due |= MAIN_DUE_UI_CHUNK;
         return due;
     }

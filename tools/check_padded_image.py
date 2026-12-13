@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 """Verify an independently extracted flash window against the linked app."""
-import sys
+import argparse
 from pathlib import Path
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: check_padded_image.py app.bin extracted.bin")
-    app = Path(sys.argv[1]).read_bytes()
-    extracted = Path(sys.argv[2]).read_bytes()
-    if extracted[:len(app)] != app:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("app", type=Path)
+    parser.add_argument("extracted", type=Path)
+    parser.add_argument("--app-offset", type=lambda value: int(value, 0), default=0)
+    args = parser.parse_args()
+    app = args.app.read_bytes()
+    extracted = args.extracted.read_bytes()
+    if args.app_offset < 0 or len(extracted) < args.app_offset + len(app):
+        raise SystemExit("extracted application window is too short")
+    if extracted[args.app_offset:args.app_offset + len(app)] != app:
         raise SystemExit("extracted application differs from linked binary")
-    if len(extracted) < len(app) or any(b != 0xff for b in extracted[len(app):]):
+    if any(b != 0xff for b in extracted[args.app_offset + len(app):]):
         raise SystemExit("extracted application has invalid erased-flash padding")
-    print(f"application matches; {len(extracted) - len(app)} erased bytes")
+    print(f"application matches; "
+          f"{len(extracted) - args.app_offset - len(app)} erased bytes")
 
 
 if __name__ == "__main__":

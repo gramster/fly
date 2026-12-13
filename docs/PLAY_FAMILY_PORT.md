@@ -1,11 +1,10 @@
 # Play-family port of Moth
 
-Status: Moth is hardware-tested on Play K66 and now boots on Play+. The Play+
-display and main encoder work, but pad input is unresponsive and several
-buttons and knobs have incorrect or missing physical mappings. Play RT has
-complete QEMU integration but four physical custom-image attempts returned
-to emergency recovery; stock boot was restored after each. The targets have
-different application origins and potentially different board wiring.
+The Lean firmware now works on physical RT Play and Play+ devices. Use the
+[i.MX release guide](IMX_RELEASE.md) for the tested layouts and checksums.
+Earlier failures below document the port history. In particular, the
+original plain RT image entered recovery. The working RT layout starts
+Moth at 0x60020400 after a stock boot block.
 
 ## Current verification boundary
 

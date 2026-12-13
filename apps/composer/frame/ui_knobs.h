@@ -49,7 +49,7 @@ typedef struct {
     void  (*set_master)(float vol);
     void  (*set_eng_param)(int track, int id, float val);
     void  (*set_mix)(int track, uint8_t domain, float val);
-    void  (*apply_audibility)(void);
+    void  (*apply_audibility)(int track);
     int   (*seq_cmd)(uint8_t type, uint8_t scope, uint8_t domain,
                      uint16_t a, uint16_t b, float value);
     void  (*push_undo_track)(int track, uint32_t gid, const char *label);

@@ -303,10 +303,14 @@ int seq_la_reset(seq_la_t *la, uint32_t block)
         la_push(&e, &ev);
     }
 
-    /* 3. Quiet sequencer internal notes */
+    /* seq_track_notes_off only queues another ALL_OFF for the first
+     * pump. The M7 already published one per track above. Avoid a
+     * second full voice and lane scan in the downbeat callback. */
+#if !defined(LIBPLAY_BOARD_RT) && !defined(LIBPLAY_BOARD_PLUS)
     for (t = 0; t < la->seq.ntracks; t++) {
         seq_track_notes_off(&la->seq, t);
     }
+#endif
 
     /* 4. Set produced to block and re-pump */
     atomic_store_explicit(&la->produced, block, memory_order_release);

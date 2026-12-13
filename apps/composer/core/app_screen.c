@@ -525,6 +525,10 @@ UI_SIZE static uint32_t bt_ui_sig(void)
     h = bt_sig_mix(h, (uint32_t)g_bt_takeover.active);
     h = bt_sig_mix(h, g_bt_takeover_gen);
     h = bt_sig_mix(h, (uint32_t)g_u1.mode);
+#if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
+    if (on_main && g_u1.mode == UI_MODE_SYSTEM)
+        h = bt_sig_mix(h, hal_millis() / 1000u);
+#endif
     h = bt_sig_mix(h, (uint32_t)g_u1.hl_index);
     h = bt_sig_mix(h, (uint32_t)g_u1.page);
     h = bt_sig_mix(h, (uint32_t)g_u1.page_count);

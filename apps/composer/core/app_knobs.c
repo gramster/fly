@@ -731,9 +731,9 @@ UI_SIZE static void k2_mark_dirty(void)
     proj_mark_dirty();
 }
 
-UI_SIZE static void k2_apply_audibility(void)
+UI_SIZE static void k2_apply_audibility(int track)
 {
-    u1_apply_track_audibility();
+    u1_apply_track_audibility_one(track);
 }
 
 UI_SIZE static int k2_seq_cmd(uint8_t type, uint8_t scope, uint8_t domain,

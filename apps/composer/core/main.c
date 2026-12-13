@@ -212,7 +212,12 @@ static void composer_audio_amp(int on)
  * g_la is now compact enough (int16 tables / lock snapshots) to join it:
  * only seq_la_audio_block() and seq_la_drain() touch it from audio. */
 engine_t g_engine __attribute__((aligned(16)));
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+/* CPU-only event queue shared by PendSV and the audio interrupt. */
+seq_la_t g_la __attribute__((aligned(16)));
+#else
 seq_la_t g_la __attribute__((section(".sdram_bss"), aligned(16)));
+#endif
 static seq_out_state_t g_out_state __attribute__((aligned(16)));
 
 void composer_lane_bends_clear(void)
@@ -267,6 +272,9 @@ cmd_ring_t g_seq_cmd __attribute__((section(".sdram_bss"), aligned(16)));
 volatile uint32_t g_seq_ack;
 uint32_t g_seq_sent;
 volatile uint32_t g_audio_block;
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+_Atomic uint32_t g_start_preparing;
+#endif
 volatile uint32_t g_audio_frames;
 /* Automation window: SRAM (fast, small) evaluated once per audio block.
  * Launch state: SDRAM, control context only. */
@@ -289,6 +297,12 @@ static volatile uint8_t g_metro_on;
 static metro_play_t g_metro_play;
 volatile uint32_t g_control_count;
 volatile uint32_t g_seq_late;
+#if defined(COMPOSER_PERF_DIAG)
+volatile uint32_t g_seq_overdue_events, g_seq_empty_blocks;
+#if defined(COMPOSER_TEST_START_PREEMPT)
+volatile uint32_t g_start_preemptions;
+#endif
+#endif
 volatile uint32_t g_drops;
 volatile uint32_t g_audio_sum, g_audio_max;
 volatile float g_fxa_val[32];
@@ -304,8 +318,33 @@ volatile uint32_t g_voices_peak;
 
 uint32_t g_sec_n;
 uint32_t g_loop_last, g_loop_max, g_loop_sum;
-const char *g_loop_op = "IDLE";
+const char *g_loop_op;
 const char *g_loop_max_op = "IDLE";
+
+typedef struct {
+    uint32_t start;
+    uint32_t longest;
+    const char *active;
+    const char *longest_op;
+} loop_probe_t;
+
+static inline void loop_probe_next(loop_probe_t *probe, const char *next)
+{
+#if defined(COMPOSER_PERF_DIAG) || !(defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
+    uint32_t now = hal_cpu_cycles();
+    uint32_t elapsed = now - probe->start;
+
+    if (elapsed > probe->longest) {
+        probe->longest = elapsed;
+        probe->longest_op = probe->active;
+    }
+    probe->start = now;
+    probe->active = next;
+#else
+    (void)probe;
+    (void)next;
+#endif
+}
 
 static volatile uint32_t g_guard_count;
 #if P2_DIAG
@@ -339,9 +378,9 @@ static volatile int g_overload;
 #define P1_CPU_GUARD 1
 #endif
 
-/* The master default is 25 % for safety: 16 tracks with factory presets
- * keep headroom before the final hard clip. */
-#define P2_MASTER_MAKEUP 2.0f
+/* Keep the displayed master level equal to its audio gain. A 2x makeup
+ * multiplier reduced headroom and could hard-clip dense projects. */
+#define P2_MASTER_MAKEUP 1.0f
 
 /* Adaptive CPU guard.  The budget weights come from a board benchmark (an -O3, SRAM_L
  * build); the composer image's real per-voice cost differs, so the weighted budget
@@ -365,7 +404,7 @@ static volatile uint32_t g_cpu_warn_flag;  /* main loop shows the status */
 static uint32_t g_cpu_warn_ms;
 #ifndef SIM_BUILD
 static watchdog_t g_audio_watchdog;
-static uint32_t g_audio_wdt_resets;
+uint32_t g_audio_wdt_resets;
 static uint32_t g_ctrl_watchdog_ms;
 #endif
 
@@ -502,6 +541,11 @@ volatile uint32_t g_audio_callbacks;
 #define APP_RAMFUNC_HI __attribute__((section(".ramfunc_hi")))
 #else
 #define APP_RAMFUNC_HI
+#endif
+
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+volatile uint32_t g_main_heartbeat;
+volatile uint32_t g_main_pad_events;
 #endif
 
 APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames);
@@ -899,20 +943,50 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
     }
     g_audio_callbacks++;
 
+    /* During START the lower-priority producer cannot resume until
+     * this callback returns. Never wait for it. Render existing voices,
+     * effects and commands normally, holding only sequencer time. */
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+    const int ready = !atomic_load_explicit(&g_start_preparing, memory_order_acquire);
+#if defined(COMPOSER_PERF_DIAG) && defined(COMPOSER_TEST_START_PREEMPT)
+    if (!ready) ++g_start_preemptions;
+#endif
+#else
+    const int ready = 1;
+#endif
     for (off = 0; off < frames; off += BLOCK) {
-        uint32_t block = g_audio_block++;
+        uint32_t block = g_audio_block;
         uint32_t late = 0;
         drain_ctx_t dc = { &g_engine, &g_out_state };
         int i;
 
-        seq_la_audio_block(&g_la, block);
+        if (ready) {
+            g_audio_block++;
+            seq_la_audio_block(&g_la, block);
+        }
         /* Control-prepared FX coefficients are copied here, at block
          * start; the audio ISR never runs a prepare. */
         fx_global_audio_sync(&g_fx);
         fx_track_audio_sync(&g_fx);
         fx_block_start(&g_fx);
-        (void)seq_la_drain_cb(&g_la, block, drain_apply, &dc, 256, &late);
-        g_seq_late += late;
+        if (ready)
+            (void)seq_la_drain_cb(&g_la, block, drain_apply, &dc, 256, &late);
+        /* The lookahead producer intentionally sleeps while transport is
+         * stopped. Its produced<=block check is then expected, not a missed
+         * musical deadline; keep the diagnostic count playback-only. */
+        if (ready && g_la.seq.running != 0u) {
+            g_seq_late += late;
+#if defined(COMPOSER_PERF_DIAG)
+            if (late) {
+                /* PendSV cannot publish during this ISR. The drain adds
+                 * one for a missing block independently of event count. */
+                uint32_t produced = atomic_load_explicit(&g_la.produced, memory_order_relaxed);
+                uint32_t empty = produced <= block;
+                g_seq_empty_blocks += empty;
+                g_seq_overdue_events += late - empty;
+            }
+#endif
+        }
 
         for (i = 0; i < 16; i++) {
             cmd_t c;
@@ -924,7 +998,7 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
         /* Automation: once per 32-frame block from the SRAM event window.
          * The window refills only on pattern/automation changes, so the
          * per-block cost is a few comparisons per lane. */
-        if (g_la.seq.running != 0u) {
+        if (ready && g_la.seq.running != 0u) {
 
             autom_win_eval(&g_autom_win, proj_get(),
                            seq_la_block_tick(&g_la, block),
@@ -932,7 +1006,7 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
         }
         /* Click on the beat when the project enables it.  Count-in
          * triggers come from the main loop through g_metro_trigger. */
-        if (g_metro_on || g_metro_trigger) {
+        if (ready && (g_metro_on || g_metro_trigger)) {
             proj_project_t *mp = proj_get();
 
             metro_set_level(&g_metro, (float)mp->metronome_level * 0.01f);
@@ -954,7 +1028,7 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
                 g_metro_trigger = 0;
                 metro_trigger(&g_metro, g_metro_trigger_accent != 0u);
             }
-        } else {
+        } else if (ready) {
             g_metro_play.was_playing = (g_playing != 0) ? 1u : 0u;
             if (g_playing)
                 g_metro_play.last_beat =
@@ -1118,7 +1192,12 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
                                                    AUDIO_PERIOD_CYCLES,
                                                    g_fx_weight);
 
-            g_budget = gr.budget;
+            uint32_t voices = engine_voice_weight_sum(&g_engine);
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+            cpu_guard_limit_m7(&g_cpu_guard, dt, AUDIO_PERIOD_CYCLES,
+                               g_fx_weight, voices);
+#endif
+            g_budget = g_cpu_guard.budget;
             g_cpu_load_pct = gr.load_pct;
             if (gr.flags & CPU_GUARD_WARN) {
                 g_cpu_warn_flag = 1;
@@ -1130,14 +1209,18 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
                 if (g_guard_count > 64u) g_overload = 1;
 #endif
             }
-        }
-        {
             static uint32_t s_ratio_q8 = CPU_GUARD_RATIO_ONE_Q8;
             uint32_t vb;
 
-            s_ratio_q8 = cpu_guard_ratio_step(
-                s_ratio_q8, g_cpu_guard.load_q8, AUDIO_PERIOD_CYCLES,
-                engine_voice_weight_sum(&g_engine) + g_fx_weight);
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+            /* Don't expand a reduced budget using an earlier light load. */
+            if (g_budget < gr.budget)
+                s_ratio_q8 = CPU_GUARD_RATIO_ONE_Q8;
+            else if (!g_cpu_guard.hold)
+#endif
+                s_ratio_q8 = cpu_guard_ratio_step(
+                    s_ratio_q8, g_cpu_guard.load_q8, AUDIO_PERIOD_CYCLES,
+                    voices + g_fx_weight);
             vb = cpu_guard_scaled_voice_budget(g_budget, g_fx_weight,
                                                s_ratio_q8);
             g_engine.voice_budget = (uint16_t)(vb > 0xFFFFu ? 0xFFFFu : vb);
@@ -1364,8 +1447,27 @@ int main(void)
     hal_leds_clear();
     hal_leds_show();
     hal_display_init();
+    /* The health helper waits for its first 1 s probe interval. Seed it
+     * from the just-completed panel bring-up so the splash can render before
+     * a slow SD initialization or project scan. */
+    g_display_ok = hal_display_check();
+    g_display_probe_ms = hal_millis();
+#if defined(COMPOSER_HW_DIAG) && defined(LIBPLAY_BOARD_PLUS)
+    /* Temporary hardware test: hold a solid magenta EVE frame before the
+     * application UI starts. This separates LCD output from Moth's renderer.
+     * Keep the probe on the public platform display API. */
+    if (g_display_ok) {
+        static const char *probe_lines[] = { "PANEL TEST" };
+        uint32_t probe_ms;
+        hal_display_lines_bg(probe_lines, 1, 0xff00ffu);
+        (void)eve_cmdb_wait_idle(500000u);
+        probe_ms = hal_millis();
+        while ((uint32_t)(hal_millis() - probe_ms) < 3000u)
+            hal_usb_poll();
+    }
+#endif
 #if !P2_TEXT_UI && !defined(COMPOSER_INPUT_SURVEY)
-    if (display_ready()) {
+    if (g_display_ok) {
         ui_dl_init(&g_ui_dl);
         boot_splash_draw_early(&g_ui_dl, ui_theme_bigtype());
         ui_backend_hal_render(&g_ui_dl);
@@ -1507,6 +1609,9 @@ int main(void)
     g_control_count = 0;
     g_control_sum = 0;
     g_seq_late = 0;
+#if defined(COMPOSER_PERF_DIAG)
+    g_seq_overdue_events = g_seq_empty_blocks = 0;
+#endif
     g_drops = 0;
     /* The audio DMA starts inside hal_audio_start(), before the codec init
      * returns.  Those boot callbacks include preemption and the DWT reset,
@@ -1557,6 +1662,7 @@ int main(void)
 
         for (;;) {
             uint32_t t0 = hal_cpu_cycles();
+            loop_probe_t loop_probe = { t0, 0u, "WATCHDOG", "MAIN" };
             uint32_t now_ms = hal_millis();
             hal_event ev;
             int detents;
@@ -1568,6 +1674,7 @@ int main(void)
             audio_watchdog();
             control_watchdog(now_ms);
 #endif
+            loop_probe_next(&loop_probe, "SCHED");
 
             sched_st.ui_streaming = ui_send_active() != 0;
             sched_st.ui_dirty = (g_ui_sent_sig == 0u) || g_bt_toast.active ||
@@ -1586,17 +1693,22 @@ int main(void)
 
             due = main_sched_poll(&s_sched, now_ms, &sched_st);
 
+            loop_probe_next(&loop_probe, "INPUT");
+
             if (due & MAIN_DUE_INPUT) {
+                loop_probe.active = "KEYPAD";
                 hal_debug_sub = 1;          /* which call is blocking? */
 #if defined(COMPOSER_INPUT_SURVEY)
                 if ((int32_t)(now_ms - survey_keypad_start_ms) >= 0)
 #endif
                 keypad_poll_limited();
 
+                loop_probe_next(&loop_probe, "MIDI");
                 hal_debug_sub = 4;
                 midi_poll_all();
                 midi_io_service();
 
+                loop_probe_next(&loop_probe, "KNOBS");
                 hal_debug_sub = 5;
 #if defined(COMPOSER_INPUT_SURVEY)
                 for (int slot = 0; slot < HAL_KNOBS15; ++slot) {
@@ -1612,6 +1724,7 @@ int main(void)
                 control_pendsv();
                 sim_harness_poll();
 #endif
+                loop_probe_next(&loop_probe, "ENCODER");
                 hal_debug_sub = 6;
                 (void)hal_encoder_poll();
                 detents = encoder_path_delta((int32_t)hal_encoder_detents());
@@ -1628,8 +1741,12 @@ int main(void)
                     if (g_shift) g_u1_shift_map_block = 1; /* Shift+encoder */
 #endif
                 }
+                loop_probe_next(&loop_probe, "EVENTS");
                 hal_debug_sub = 7;
                 while (hal_input_poll(&ev)) {
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+                    if (ev.type == HAL_EV_PAD) g_main_pad_events++;
+#endif
 #if !defined(COMPOSER_INPUT_SURVEY)
                     int was_shift = g_shift;
 #endif
@@ -1641,8 +1758,11 @@ int main(void)
                         survey_toast(ev.type == HAL_EV_PAD ? "PAD" : "BTN",
                                      ev.id, (unsigned)ev.value);
 #else
-                    if (ev.type == HAL_EV_PAD) pad_event(&ev);
-                    else if (ev.type == HAL_EV_BUTTON) button_event(&ev);
+                    if (ev.type == HAL_EV_PAD) {
+                        pad_event(&ev);
+                    } else if (ev.type == HAL_EV_BUTTON) {
+                        button_event(&ev);
+                    }
                     /* Shift was down before and after: this was another key. */
                     if (was_shift && g_shift &&
                         (ev.type == HAL_EV_PAD || ev.type == HAL_EV_BUTTON))
@@ -1691,6 +1811,7 @@ int main(void)
                 }
             }
 
+            loop_probe_next(&loop_probe, "USB");
             if (due & MAIN_DUE_USB) {
                 /* v0.3.3: the 1 ms tick owns the button/knob mux. */
                 hal_debug_sub = 3;
@@ -1698,6 +1819,7 @@ int main(void)
                 usb_syslog_poll(now_ms);
             }
 
+            loop_probe_next(&loop_probe, "HOUSEKEEP");
             if (due & MAIN_DUE_HOUSEKEEP) {
                 uint32_t hk_ms = hal_millis();
                 proj_project_t *mp = proj_get();
@@ -1746,6 +1868,7 @@ int main(void)
                     mp->metronome_flags);
             }
 
+            loop_probe_next(&loop_probe, "MIRROR");
             if (due & MAIN_DUE_MIRROR) {
                 if (sched_st.ui_dirty || sched_st.led_dirty || g_playing)
                     u4_sync_ui_ctx(0);
@@ -1769,15 +1892,19 @@ int main(void)
                 }
             }
 
+            loop_probe_next(&loop_probe, "UI/LED/BG");
             if (due & MAIN_DUE_UI_CHUNK) {
+                loop_probe.active = "UI-SEND";
                 hal_debug_sub = 9;
 #if !P2_TEXT_UI
                 (void)ui_send_step(24);
 #endif
             } else if (due & MAIN_DUE_LED) {
+                loop_probe.active = "LED";
                 hal_debug_sub = 8;
                 led_frame();
             } else if (due & MAIN_DUE_UI_BUILD) {
+                loop_probe.active = "UI-BUILD";
                 hal_debug_sub = 9;
 #if P2_TEXT_UI
                 screen_draw();
@@ -1807,6 +1934,7 @@ int main(void)
                 }
 #endif
             } else if (due & MAIN_DUE_TELEM) {
+                loop_probe.active = "TELEM";
                 hal_debug_sub = 10;
                 /* The 0x42 reply's audio slot (bytes 128..135). */
                 hal_debug_extra[0] = hal_audio_irq_count;
@@ -1816,13 +1944,15 @@ int main(void)
                                              hal_debug_misc);
                 hal_debug_sub = 11;
             } else if (due & MAIN_DUE_BG) {
+                loop_probe.active = "BG";
                 sample_restore_service();
                 rack_poll();
                 if (sample_lib_status() == SAMPLE_LIB_LOADING)
                     (void)sample_lib_poll();
                 u4_rack_service();
-                if (ui_settings_autosave())
+                if (ui_settings_autosave()) {
                     ui_autosave_tick(&g_ui_ctx, now_ms);
+                }
                 save_service();
                 ui_project_service();
                 cue_service();
@@ -1831,15 +1961,20 @@ int main(void)
             /* The main encoder is GPIO sampled here, not in an interrupt:
              * catch the edges again after this pass's heavy task so a long
              * UI build or card write does not lose half a detent. */
+            loop_probe_next(&loop_probe, "ENCODER");
             (void)hal_encoder_poll();
+            loop_probe_next(&loop_probe, "DONE");
 
             g_loop_last = hal_cpu_cycles() - t0;
             if (g_loop_last > g_loop_max) {
                 g_loop_max = g_loop_last;
-                g_loop_max_op = g_loop_op;
+                g_loop_max_op = g_loop_op ? g_loop_op : loop_probe.longest_op;
             }
             g_loop_sum += g_loop_last;
-            g_loop_op = "IDLE";
+            g_loop_op = NULL;
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+            g_main_heartbeat++;
+#endif
             if (++g_sec_n >= 4096u) {
                 g_loop_sum = 0;
                 g_sec_n = 0;

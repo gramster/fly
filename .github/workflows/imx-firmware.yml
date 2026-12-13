@@ -1,0 +1,79 @@
+name: i.MX firmware
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['imx-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Arm GNU Toolchain 15.3.Rel2
+        working-directory: ${{ runner.temp }}
+        run: |
+          name=arm-gnu-toolchain-15.3.rel2-x86_64-arm-none-eabi
+          curl -fsSL --retry 3 -o arm.tar.xz "https://gitlab.arm.com/api/v4/projects/tooling%2Fgnu-toolchains-for-arm/packages/generic/gnu-toolchain/15.3.rel2/$name.tar.xz"
+          echo '463df9665c246fa13bab2102115bbf83440661b6eb70b44f3dfd4712ca30037a  arm.tar.xz' | sha256sum -c -
+          tar -xf arm.tar.xz
+          echo "$PWD/$name/bin" >> "$GITHUB_PATH"
+      - name: Test SDK and build both firmware applications
+        run: |
+          make -C sdk m7-image-test keypad-partial-test
+          cc -O2 -DPLAY=1 -ffp-contract=off -Iengine -I. -ffunction-sections -fdata-sections \
+            tests/test_wavetable_m7.c engine/engines/wavetable_table.c engine/sine_table.c \
+            -Wl,--gc-sections -lm -o "$RUNNER_TEMP/test-wt"
+          "$RUNNER_TEMP/test-wt"
+          sh tools/build_imx_kit.sh
+      - name: Package configured boards and checksum kit
+        working-directory: build/moth-imx
+        env:
+          RT_URL: ${{ vars.MOTH_RT_STOCK_URL }}
+          PLUS_URL: ${{ vars.MOTH_PLUS_STOCK_URL }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          for board in rt plus; do
+            url="$RT_URL"
+            if [ "$board" = plus ]; then url="$PLUS_URL"; fi
+            if [ -z "$url" ]; then
+              echo "No stock URL for $board. Use package_imx.py locally."
+              continue
+            fi
+            curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/$board.ppf" -- "$url"
+            python3 package_imx.py "$board" "$RUNNER_TEMP/$board.ppf"
+          done
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          zip -qr ../moth-imx.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moth-imx
+          path: build/moth-imx.zip
+          if-no-files-found: error
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/imx-v')
+    needs: firmware
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: moth-imx
+      - name: Create draft release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum moth-imx.zip > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Moth i.MX $GITHUB_REF_NAME" --notes "Play RT and Play+ firmware kit. Read README.md inside before packaging or installing." \
+            moth-imx.zip SHA256SUMS.txt
