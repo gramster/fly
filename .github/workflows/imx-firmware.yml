@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           persist-credentials: false
@@ -48,10 +48,23 @@ jobs:
           zip -q ../moth-firmware.zip PolyendPlay_Moth.ppf PlayPlus_Moth.ppf \
             LICENSE THIRD_PARTY.md README.md REVISION SHA256SUMS licenses/*.txt licenses/puff.h \
             sdk/LICENSE sdk/THIRD_PARTY.md
-      - uses: actions/upload-artifact@v4
+      - name: Upload PolyendPlay_Moth.ppf
+        uses: actions/upload-artifact@v7
         with:
-          name: moth-firmware
+          path: build/moth-firmware/PolyendPlay_Moth.ppf
+          archive: false
+          if-no-files-found: error
+      - name: Upload PlayPlus_Moth.ppf
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/moth-firmware/PlayPlus_Moth.ppf
+          archive: false
+          if-no-files-found: error
+      - name: Upload moth-firmware.zip
+        uses: actions/upload-artifact@v7
+        with:
           path: build/moth-firmware.zip
+          archive: false
           if-no-files-found: error
 
   draft:
@@ -61,14 +74,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          name: moth-firmware
+          name: moth-firmware.zip
+          skip-decompress: true
       - name: Create draft release for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum moth-firmware.zip > SHA256SUMS.txt
+          unzip -q moth-firmware.zip
+          sha256sum -c SHA256SUMS
+          sha256sum *.ppf moth-firmware.zip > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Moth $GITHUB_REF_NAME" --notes "Experimental Moth updates for Play (K66 and RT) and Play+. Read README.md before installing." \
-            moth-firmware.zip SHA256SUMS.txt
+            PolyendPlay_Moth.ppf PlayPlus_Moth.ppf moth-firmware.zip SHA256SUMS.txt

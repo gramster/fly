@@ -16,10 +16,12 @@ Do not attempt an update if you cannot recover the device.
 | Original Play, K66 or i.MX RT | `PolyendPlay_Moth.ppf` | Moth K66 followed by Moth RT |
 | Play+ | `PlayPlus_Moth.ppf` | Moth Play+ only |
 
-Download the **moth-firmware** artifact from a successful
-[Moth firmware run](https://github.com/gramster/moth/actions/workflows/imx-firmware.yml)
-or the corresponding release archive. Extract the inner
-`moth-firmware.zip` if GitHub wrapped it in another ZIP. From the folder
+Open a successful [Moth firmware run](https://github.com/gramster/moth/actions/workflows/imx-firmware.yml)
+and download the matching PPF directly from **Artifacts**. Tagged draft
+releases also include both individual PPFs.
+
+For both files, licenses and checksums, download and extract
+`moth-firmware.zip`. From the folder
 containing SHA256SUMS, run `shasum -a 256 -c SHA256SUMS` on macOS or
 `sha256sum -c SHA256SUMS` on Linux. REVISION identifies the Moth and SDK
 commits and the compiler.
