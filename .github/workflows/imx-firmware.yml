@@ -17,6 +17,13 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Reject tracked Polyend firmware
+        run: |
+          git ls-files --recurse-submodules > "$RUNNER_TEMP/tracked"
+          if grep -Ei '\.(ppf|ptf)$' "$RUNNER_TEMP/tracked"; then
+            echo "::error::Keep stock and assembled firmware outside Git"
+            exit 1
+          fi
       - name: Install Arm GNU Toolchain 15.3.Rel2
         working-directory: ${{ runner.temp }}
         run: |
@@ -33,26 +40,18 @@ jobs:
             -Wl,--gc-sections -lm -o "$RUNNER_TEMP/test-wt"
           "$RUNNER_TEMP/test-wt"
           sh tools/build_imx_kit.sh
-      - name: Package configured boards and checksum kit
+      - name: Verify and archive the Moth-only kit
         working-directory: build/moth-imx
-        env:
-          RT_URL: ${{ vars.MOTH_RT_STOCK_URL }}
-          PLUS_URL: ${{ vars.MOTH_PLUS_STOCK_URL }}
-          PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          for board in rt plus; do
-            url="$RT_URL"
-            if [ "$board" = plus ]; then url="$PLUS_URL"; fi
-            if [ -z "$url" ]; then
-              echo "No stock URL for $board. Use package_imx.py locally."
-              continue
-            fi
-            curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/$board.ppf" -- "$url"
-            python3 package_imx.py "$board" "$RUNNER_TEMP/$board.ppf"
-          done
+          if find . -type f \( -iname '*.ppf' -o -iname '*.ptf' \) -print -quit | grep -q .; then
+            echo "::error::Release kits must exclude stock and assembled firmware"
+            exit 1
+          fi
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           sha256sum -c SHA256SUMS
-          zip -qr ../moth-imx.zip .
+          zip -q ../moth-imx.zip rt.bin rt.elf plus.bin plus.elf package_imx.py \
+            LICENSE THIRD_PARTY.md README.md REVISION SHA256SUMS licenses/*.txt licenses/puff.h \
+            sdk/LICENSE sdk/THIRD_PARTY.md sdk/tools/*.py sdk/libplay/boards/imx/app_sources.mk
       - uses: actions/upload-artifact@v4
         with:
           name: moth-imx

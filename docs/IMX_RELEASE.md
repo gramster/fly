@@ -13,7 +13,7 @@ commit, SDK commit and compiler. Only a matching **.ppf** goes in the SD
 card's Firmware folder. Keep other versions outside Firmware. Never flash
 the raw .elf or .bin files.
 
-If your PPF is absent, run the corresponding command from the extracted
+To create your PPF locally, run the corresponding command from the extracted
 folder with Python 3.10 or later. Supply the original unmodified PPF from
 your own stock download, extracted from its archive.
 
@@ -37,12 +37,11 @@ SHA256SUMS and creates the zip. GitHub Actions builds on main pushes,
 manual dispatch and tags matching `imx-v*`. Only these tags create a draft
 GitHub release. Review the kit and test both devices before publication.
 
-By default the kit contains both applications and the packaging tools.
-Optional Actions repository variables `MOTH_RT_STOCK_URL` and
-`MOTH_PLUS_STOCK_URL` enable automatic PPF generation independently.
-Use direct public HTTPS links to the exact PPFs above only where permitted
-to distribute the resulting image. A wrong digest fails the job.
-No stock downloads are committed to this repository.
+The kit contains both Moth applications and the packaging tools. CI never
+downloads Polyend firmware or assembles PPFs. Keep stock downloads and
+locally assembled PPFs out of Git, Actions artifacts and release assets.
+The original Play RT update includes the complete stock K66 firmware
+stream, even when the filename says Moth.
 
 ## Lean baseline
 

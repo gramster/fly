@@ -17,6 +17,7 @@ tools/ps2fix/ps2fix
 *.elf
 *.bin
 *.ppf
+*.ptf
 *.hex
 *.ps2
 *.ppm
