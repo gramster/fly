@@ -72,6 +72,23 @@ Tags create draft releases for review. Only the two verified Moth packages,
 checksums, revision information, documentation and notices go into the
 archive. Firmware files stay out of Git.
 
+## CPU clock on i.MX boards
+
+Play RT and Play+ attempt 600 MHz when the inherited 528 MHz clock,
+regulator, flash and SDRAM settings match the tested configuration.
+The switch runs from internal RAM with the CPU temporarily on USB PLL /4.
+It leaves the audio, flash and SDRAM clock sources alone. If the ARM PLL
+fails to lock, the firmware attempts to use the 528 MHz system PLL.
+The K66 startup is unchanged.
+
+After a successful switch, timer calibration prefers the 32 kHz reference.
+The automatic reference selection previously caused a calibration failure
+on Play+ at startup. In System Info, look for `CPU 600 MHz`, `CFG 600` and
+`32K`. CPU shows the rate used for timing and CFG shows the clock tree
+setting. RAW is the independent timer estimate and can read lower.
+A Play+ diagnostic build booted and played audio at this setting.
+The original i.MX Play still needs a hardware check at 600 MHz.
+
 ## Hardware checks
 
 Confirm the updater lists the right file, completes the update and boots

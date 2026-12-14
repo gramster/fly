@@ -34,7 +34,7 @@ jobs:
           echo "$PWD/$name/bin" >> "$GITHUB_PATH"
       - name: Test SDK and build K66, RT and Play+
         run: |
-          make -C sdk m7-image-test keypad-partial-test
+          make -C sdk m7-image-test keypad-partial-test imx-core-clock-test imx-time-rate-test
           cc -O2 -DPLAY=1 -ffp-contract=off -Iengine -I. -ffunction-sections -fdata-sections \
             tests/test_wavetable_m7.c engine/engines/wavetable_table.c engine/sine_table.c \
             -Wl,--gc-sections -lm -o "$RUNNER_TEMP/test-wt"
