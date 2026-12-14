@@ -5,6 +5,7 @@ out=build/fly-firmware
 mkdir -p build
 mkdir "$out"
 make -j4 -C apps/composer m7-package-rt m7-package-plus
+make abi-test
 app=apps/composer/build
 cp "$app/lp_m7_rt_bundle/PolyendPlay_Fly.ppf" "$app/lp_m7_plus/PlayPlus_Fly.ppf" "$out/"
 mkdir -p "$out/Play" "$out/PlayPlus"

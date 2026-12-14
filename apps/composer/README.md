@@ -1,4 +1,4 @@
-# apps/composer — the Moth firmware application
+# apps/composer — the Fly firmware application
 
 This directory is the Play application: the main loop, the execution
 contexts, every screen and the board build.  The DSP engines, sequencer,
@@ -15,9 +15,12 @@ directory talks to libplay (`sdk/`).
 | `pages/` | One screen per file (or file group). SOUND (`ui_sound*.c`), FILTER, FX (`ui_fxpage.c`), MOD, SESSION/SONG, PROJECTS, SETTINGS, the TAPE RACK sample loader, and the STEP/GEN boards (`step_lane_page.c`, `gen_board*.c`). |
 | `control/` | App state between the screens and the model/sequencer/engines. `mapping.*` (pads, modes, key and scale maps), `step_lane.*` and `step_play.*` (the STEP lane model and its playback), `session_view.*` and `mod_view.*` (read-only views plus the command sinks), `mod_audio.*` (block-rate MOD application) and `presets.*` (factory sounds, generated). |
 | `patch/` | Patch helpers the SOUND pages call: the per-engine randomizers (`fm_random`, `wt_random`, `smp_random`), page-wide RANDOMIZE/MUTATE (`randomize*.c`) and the FM X/Y macro (`fm_xy`). |
+| `plugins/` | The native synth adapter. Project loading and module selection live in `core/app_modules.c`. |
 
-`Makefile` builds the board image and the PC simulator; `app.ld` is the app
-link script (it places the hot DSP code in SRAM_L).
+The board linker script is `app_imx.ld`. It places time-critical code in
+ITCM, the stack in DTCM and DMA buffers in uncached OCRAM. Both Fly
+targets use this layout. The legacy companion uses its own linker script
+from the frozen Moth tree.
 
 Headers are included by bare name (`#include "ui_mode.h"`).  Every folder
 above is on the include path of both this Makefile and the top-level host
@@ -26,26 +29,16 @@ A new folder must be added to `COMPOSER_DIRS` in both Makefiles.
 
 ## Building
 
-From the repository root (see the top-level README for the toolchain):
+From a full recursive clone with the [toolchain](../../README.md#build) on PATH, run these commands at the repository root.
 
-```
-make -C apps/composer PLAY=1 IMAGE_NAME=<tag> image   # build/<tag>_p0_0xb1000.ppf
-make -C apps/composer sim                            # PC simulator
-tools/gates.sh <tag>                                 # build + release gates
+```sh
+sh tools/gates.sh
 ```
 
-Optimisation is chosen per object: everything on the audio callback, the DSP
-kernels and the per-block sequencer path builds at `-O3`; UI and other cold
-code builds at `-Os` to fit the 0xB1000-byte app window (`SIZE_OPT_OBJ` and
-`COLD_APP` in the Makefile pick those objects by file name).
-
-### Diagnostic image
-
-`make P2_DEFINES="-DP2_DIAG=1" image` builds a test image: it starts the
-demo at boot, stops playback on a CPU overload and toggles FX bypass on a
-1.5 s Shift hold (with `UI_FONT_DIAG=1` it also shows the font load status
-on the REST page).  Run
-`make clean` first when switching between this and the release image.
+The gates build the kit, check ABI stamps and both PPFs against the linked images, exercise package validation and report memory use. For a local
+board-only build run `make -C apps/composer firmware`. For the host
+simulator run `make sim`. The [release guide](../../docs/IMX_RELEASE.md)
+covers the card files and testing in PlayEmu.
 
 ### Seamless project switch (`CUE`)
 

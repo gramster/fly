@@ -165,7 +165,7 @@ $(LPB)/composer.elf: $(LPB)/composer.partial.o $(ROOT)/tools/pack_engines.py $(R
 	@test -n "$(M7_ORIGIN)" && test -n "$(M7_FLASH_LENGTH)"
 	$(CC) $< $(LP_LINK) -L$(LIBPLAY_DIR)/libplay/boards/imx \
 		-Wl,--defsym=APP_ORIGIN=$(M7_ORIGIN),--defsym=APP_FLASH_LENGTH=$(M7_FLASH_LENGTH) \
-		-T$(ROOT)/apps/composer/app_imx.ld -Wl,-Map=$(LPB)/composer.map -o $@.full
+		-T$(ROOT)/apps/composer/app_imx.ld -Wl,--print-memory-usage,-Map=$(LPB)/composer.map -o $@.full
 	python3 $(ROOT)/tools/pack_engines.py $(OBJCOPY) $@.full $@
 m7-link: $(LPB)/composer.elf
 	@for f in FM.moth WT.moth FM.MOT WT.MOT; do \

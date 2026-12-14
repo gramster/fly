@@ -89,9 +89,9 @@ help:
 	@echo "  resume-test   the next boot reopens the last session (not a forced one)"
 	@echo ""
 	@echo "Board (ARM toolchain):"
-	@echo "  make -C apps/composer PLAY=1 IMAGE_NAME=<tag> image"
-	@echo "  tools/gates.sh <tag>   build the image and run the release gates"
-	@echo "                         (flash, SRAM, ABI, deps, symbols).  Never flashes."
+	@echo "  make -C apps/composer firmware   Play RT and Play+ updates"
+	@echo "  sh tools/build_imx_kit.sh        verify updates and assemble matching SD files"
+	@echo "  make check-budget                link both Fly targets and report memory usage"
 	@echo ""
 	@echo "Housekeeping:"
 	@echo "  clean         remove build/"
@@ -973,15 +973,19 @@ asan-boot:
 # Build-ABI gate: every app object must agree on the layout of the structs
 # that cross a file boundary (apps/composer/core/abi_stamp.h).  Cheap: it only
 # reads a linked image when one exists.
+FLY_ELFS := apps/composer/build/lp_m7_rt_bundle/composer.elf apps/composer/build/lp_m7_plus/composer.elf
+ARM_PREFIX = $(shell $(MAKE) -s --no-print-directory -C apps/composer print-cross)
+.PHONY: abi-test
 abi-test:
-	@elf=$$(ls apps/composer/build/composer.elf build/sim/composer \
-	           build/sim-asan/composer 2>/dev/null | head -1); \
-	if [ -z "$$elf" ]; then \
-	    echo "abi-test: SKIP (no linked image yet; tools/gates.sh checks the board image)"; \
+	@if [ -n "$(wildcard $(FLY_ELFS))" ]; then \
+	    expect=$$($(MAKE) -s --no-print-directory -C apps/composer print-app-src EXTRA_CFLAGS=-DLIBPLAY_BOARD_RT); \
+	    CROSS=$(ARM_PREFIX) python3 tools/check_abi.py --expect "$$expect" $(wildcard $(FLY_ELFS)); \
 	else \
-	    expect=$$(make -s -C apps/composer print-app-src); \
-	    python3 tools/check_abi.py --expect "$$expect" "$$elf"; \
+	    echo "abi-test: build the Fly firmware first to check board objects"; \
 	fi
+	@for elf in build/sim/composer build/sim-asan/composer; do \
+	    if [ -f "$$elf" ]; then python3 tools/check_abi.py "$$elf" || exit 1; fi; \
+	done
 
 # Exhaustive simulator walk of every screen (see tools/walk.py).
 # WALK_SCREENS=keys,step,sound limits one step's screens.
@@ -1130,7 +1134,8 @@ lint:
 	cppcheck --enable=warning,performance,portability --suppress=missingIncludeSystem --inline-suppr --quiet -I. -Iengine -Iseq -Ifx -Imodel -Irt engine/ seq/ fx/ model/ rt/
 
 check-budget:
-	python3 tools/check_budget.py apps/composer/build/composer.elf
+	$(MAKE) -C apps/composer m7-link-rt-bundle m7-link-plus
+	$(ARM_PREFIX)size $(FLY_ELFS)
 
 .PHONY: check-qa fuzz-all check-san lint check-budget
 

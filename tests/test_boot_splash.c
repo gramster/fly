@@ -50,7 +50,7 @@ int main(int argc, char **argv)
     int prev = -1;
 
     /* the wordmark plus the red dot must fit the width */
-    int w = gfx_text_w(UI_FONT_BT_48, "MOTH") + 14;
+    int w = gfx_text_w(UI_FONT_BT_48, "FLY") + 14;
     CHECK(w < UI_SCREEN_W - 16, "wordmark too wide");
 
     for (int i = 0; i < 3; i++) {
@@ -91,7 +91,7 @@ int main(int argc, char **argv)
         CHECK(has_text == 0, "early frame has no text or font ids");
     }
 
-    /* The red dot sits on the MOTH baseline, just right of the wordmark,
+    /* The red dot sits on the FLY baseline, just right of the wordmark,
      * and does not move between the early frame and the full splash. */
     {
         bbox_t ink, dot, early;
@@ -102,7 +102,7 @@ int main(int argc, char **argv)
         ink = find_box(0);
         dot = find_box(1);
         CHECK(ink.x1 >= 0 && dot.x1 >= 0, "wordmark and dot drawn");
-        CHECK(dot.y1 == ink.y1, "dot bottom on the MOTH baseline");
+        CHECK(dot.y1 == ink.y1, "dot bottom on the FLY baseline");
         CHECK(dot.x0 > ink.x1 && dot.x0 - ink.x1 <= 10,
               "dot just right of the wordmark");
         CHECK(dot.y0 >= ink.y0, "dot inside the wordmark band");
