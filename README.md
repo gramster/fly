@@ -5,6 +5,13 @@ Write steps by hand or choose from 17 generators, play samples, shape
 synth patches, and arrange clips into a song. Hold a trigger to edit it
 or Shift-tap several triggers to change them together.
 
+Fly is built on the legacy of [Moth](https://github.com/cliffordmanasseh/moth)
+by Clifford Manasseh. Moth targeted the Gen 1 Polyend Play with K66 processor; Fly 
+instead targets the i.MX-processor-based Gen 2 Play and Play+. These are 
+more powerful boards. Rather than constraining to the least common denominator,
+Fly was created to leverage this more powerful hardware, including support 
+for Polyend's synth engines.
+
 ![Fly step controls and pads captured in PlayEmu](docs/manual/img/step_edited.png)
 
 [User manual](docs/MANUAL.md) · [Installation and recovery precautions](docs/IMX_RELEASE.md) · [Performance measurements](docs/PLAYBACK_PERFORMANCE.md)
@@ -58,7 +65,7 @@ images and their SD modules. The manual illustrations come from this path.
 ## Project history and boundaries
 
 Fly preserves the history of [Moth](https://github.com/cliffordmanasseh/moth)
-by Clifford Manasseh and [Graham Wheeler’s fork](https://github.com/gramster/moth).
+by Clifford Manasseh and my earlier [fork](https://github.com/gramster/moth).
 Fly has its own main branch, version numbers and releases. To inspect
 upstream changes locally, add the original project as a remote with
 `git remote add upstream https://github.com/cliffordmanasseh/moth.git`.
@@ -73,3 +80,4 @@ rebuilds it from frozen Moth and SDK revisions. K66 owners should use Moth.
 
 Fly is an independent community project. Polyend does not endorse or
 support it. See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY.md).
+Polyend Play and Polyend Play+ are trademarks of Polyend.
