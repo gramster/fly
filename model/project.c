@@ -515,20 +515,7 @@ _Static_assert(SMP_PARAM_SAMPLE == 0,
 
 int proj_pattern_has_lanes(const proj_pattern_t *pat)
 {
-    int lane, step, n;
-
-    if (!pat) return 0;
-    n = (int)pat->lanes.steps;
-    if (n < 1) n = 1;
-    if (n > SEQ_LANE_MAX_STEPS) n = SEQ_LANE_MAX_STEPS;
-    for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
-        for (step = 0; step < n; step++) {
-            const seq_lane_step_t *c = seq_lane_cell_const(&pat->lanes, lane, step);
-
-            if (c && (c->flags & SEQ_LANE_FLAG_ON)) return 1;
-        }
-    }
-    return 0;
+    return pat && seq_lane_any_on(&pat->lanes);
 }
 
 proj_lane_t *proj_lane_get(proj_pattern_t *pat, int lane)
@@ -1306,6 +1293,7 @@ static void project_sanitise(proj_project_t *p)
         if (tr->midi_ch != 0xFFu && tr->midi_ch >= 16u) tr->midi_ch = 0xFFu;
         /* MIX state: both fields are booleans in P2TR; a corrupt byte must
          * not leak past the bit test. */
+        if (proj_voice_limit(tr->voice_mode) == 8) tr->voice_mode = 0;
         tr->muted = tr->muted ? 1u : 0u;
         tr->soloed = tr->soloed ? 1u : 0u;
         if (tr->param_count > PROJ_PARAMS) tr->param_count = PROJ_PARAMS;
@@ -1340,7 +1328,7 @@ static void project_sanitise_preset(proj_preset_t *pr)
     if (!pr) return;
     /* An id outside the engine table carries no meaning: land on the
      * default engine rather than replaying a foreign parameter layout. */
-    if (pr->engine >= engine_type_count()) pr->engine = 0;
+    if (pr->engine == ENGINE_ID_RETIRED || pr->engine >= engine_type_count()) pr->engine = 0;
     n = pr->count;
     if (n > ENGINE_MAX_PARAMS) n = ENGINE_MAX_PARAMS;
     pr->count = (uint16_t)n;
@@ -1381,8 +1369,8 @@ static void project_migrate_engine_ids(proj_project_t *p)
 
         /* A track's engine and its type are the same id; a file that
          * carries an id outside the table lands on the default engine. */
-        if (tr->engine >= engine_type_count()) tr->engine = 0;
-        if (tr->type >= engine_type_count()) tr->type = 0;
+        if (tr->engine == ENGINE_ID_RETIRED || tr->engine >= engine_type_count()) tr->engine = 0;
+        if (tr->type == ENGINE_ID_RETIRED || tr->type >= engine_type_count()) tr->type = 0;
         tr->type = tr->engine;
     }
 }

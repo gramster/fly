@@ -992,8 +992,76 @@ static void test_step_window(void)
     }
 }
 
+static void test_hold_and_group(void)
+{
+    step_lane_gesture_t g = {0};
+    ui_ctx_t uc = {0};
+    composer_ui_state_t state = {0};
+    step_page_view_t view;
+    reset();
+    uc.p = &s_proj;
+    place(0, 0, 64);
+    place(1, 3, 67);
+    place(2, 3, 71);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 100, 0, 0, NULL, NULL);
+    CHECK(step_lane_value(0, 0, 0, STEP_PARAM_NOTE) == 64, "press shows actual pitch");
+    CHECK(ui_step_knob(&uc, STEP_PARAM_RATCH, 3, 0), "edit during hold");
+    CHECK(ui_step_knob(&uc, STEP_PARAM_VEL, -10, 0), "velocity during hold");
+    CHECK(step_lane_pad(&g, 0, s_pat, 0, 0, 0, 140, 0, 0, NULL, NULL) == 0 &&
+          seq_lane_ratchet_count(lane_at(0, 0)) == 4 && lane_at(0, 0)->velocity == 90,
+          "quick turn suppresses erase and edits playback");
+    CHECK(!step_lane_selected(0, NULL, NULL) &&
+          step_lane_value(0, 0, 0, STEP_PARAM_RATCH) == 1, "restore brush");
+    for (int i = 0; i < 3; i++) {
+        int col = i ? 3 : 0;
+        (void)step_lane_pad(&g, 0, s_pat, i, col, 1, 200, 1, 0, NULL, NULL);
+        (void)step_lane_pad(&g, 0, s_pat, i, col, 0, 250, 0, 0, NULL, NULL);
+    }
+    step_lane_publish(&state, 0, -1);
+    CHECK((state.step_pad[0][0] & STEP_PAD_SELECTED) &&
+          (state.step_pad[1][3] & STEP_PAD_SELECTED) && state.step_held_row == 2,
+          "all selected pads are highlighted");
+    step_lane_page_view(&view, 0, 0, 0, 0, -1);
+    CHECK(view.selected_cols == 9 && strstr(view.bot_l, "LOCK x3") && step_lane_value(0, 0, 0, STEP_PARAM_NOTE) == 71,
+          "last selected member supplies board values and group count");
+    CHECK(ui_step_knob(&uc, STEP_PARAM_VEL, 5, 0) &&
+          lane_at(0, 0)->velocity == 95 && lane_at(1, 3)->velocity == 105 &&
+          lane_at(2, 3)->velocity == 105, "relative group edit");
+    CHECK(ui_step_knob(&uc, STEP_PARAM_RATCH, 1, 0) &&
+          seq_lane_ratchet_count(lane_at(0, 0)) == 2 &&
+          seq_lane_ratchet_count(lane_at(1, 3)) == 2, "group count choice");
+    CHECK(step_lane_tap(0, s_pat, 4, 7, 0) == 1 && lane_at(4, 7)->note == 71 &&
+          lane_at(4, 7)->velocity == 105 && seq_lane_ratchet_count(lane_at(4, 7)) == 2,
+          "placement uses displayed values");
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 400, 0, 0, NULL, NULL);
+    (void)ui_step_knob(&uc, STEP_PARAM_VEL, 2, 0);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 900, 0, 0, NULL, NULL);
+    CHECK(lane_at(0, 0)->velocity == 97 && lane_at(1, 3)->velocity == 105 &&
+          step_lane_track(0)->n_others == 2, "held edit isolates and restores group");
+    (void)step_lane_pad(&g, 0, s_pat, 1, 3, 1, 950, 1, 0, NULL, NULL);
+    (void)ui_step_knob(&uc, STEP_PARAM_VEL, -1, 0);
+    CHECK(lane_at(0, 0)->velocity == 96 && lane_at(1, 3)->velocity == 105 &&
+          lane_at(2, 3)->velocity == 104 && lane_at(4, 7)->velocity == 105,
+          "toggle removes a member and placement stays outside the group");
+    step_lane_clear_selection(0);
+    CHECK(!step_lane_track(0)->n_others, "clear entire group");
+    (void)step_lane_pad(&g, 0, s_pat, 2, 3, 1, 1000, 1, 0, NULL, NULL);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 1050, 1, 0, NULL, NULL);
+    CHECK(step_lane_link(0, s_pat, 0, 0, 2, 3, 0) == STEP_PAD_LINKED,
+          "link moves a group member");
+    (void)ui_step_knob(&uc, STEP_PARAM_VEL, 1, 0);
+    CHECK(lane_at(0, 3)->velocity == 105 && lane_at(0, 0)->velocity == 97,
+          "group edit follows moved member");
+    step_lane_clear_selection(0);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 1, 1100, 0, 0, NULL, NULL);
+    (void)ui_step_knob(&uc, STEP_PARAM_STEPS, -1, 0);
+    (void)step_lane_pad(&g, 0, s_pat, 0, 0, 0, 1150, 0, 0, NULL, NULL);
+    CHECK(step_lane_on(0, 0, 0), "resizing during a hold cannot erase the step");
+}
+
 int main(void)
 {
+    test_hold_and_group();
     test_steps_from_length_with_lanes();
     test_steps_from_length();
     test_note_scale_quantize();

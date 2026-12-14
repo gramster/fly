@@ -453,7 +453,6 @@ extern volatile uint32_t g_voices_peak;
 
 /* screen telemetry read by main() */
 extern int g_ui_ok;
-extern uint32_t g_ui_sig;
 extern int32_t g_font_rc[UI_FONT_COUNT];
 extern uint32_t g_font_retries;
 extern uint32_t g_font_failures;
@@ -474,7 +473,6 @@ extern int display_ready(void);
 extern void screen_draw(void);
 extern void ui_fonts_load(void);
 extern int u1_shift_map_visible(uint32_t now);
-extern void ui_build(void);
 extern uint32_t ui_frame_sig(uint32_t now_ms);
 extern void ui_send_start(uint32_t sig);
 extern int ui_send_step(int max_cmds);

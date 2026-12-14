@@ -23,7 +23,11 @@
 #include "seq/mod/mod.h"
 
 typedef struct {
-    mod_view_t vm;       /* the real seqlock snapshot                       */
+    mod_track_preset_t vm;
+    int npins;
+    /* One reverse lookup per occupied pin instead of scanning the track
+     * for every cell drawn by both the LED and display paths. */
+    int8_t slot[ENGINE_MAX_PARAMS + MOD_DEST_MIX_COUNT + MOD_DEST_FX_COUNT][MOD_SRC_COUNT];
     int track;           /* 0..15                                           */
     int engine_type;     /* proj track's engine type                        */
     int n_dest;          /* mod_dest_count(engine_type)                     */

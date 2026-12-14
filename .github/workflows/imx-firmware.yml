@@ -39,15 +39,20 @@ jobs:
             tests/test_wavetable_m7.c engine/engines/wavetable_table.c engine/sine_table.c \
             -Wl,--gc-sections -lm -o "$RUNNER_TEMP/test-wt"
           "$RUNNER_TEMP/test-wt"
+          make build/test_shared_voices
+          ./build/test_shared_voices
           sh tools/build_imx_kit.sh
           python3 tests/test_moth_bundle.py
+          python3 -m venv "$RUNNER_TEMP/arm-test"
+          "$RUNNER_TEMP/arm-test/bin/pip" install unicorn==2.1.4 pyelftools==0.32
+          "$RUNNER_TEMP/arm-test/bin/python" tests/test_arm_modules.py
       - name: Archive verified Moth updates
         working-directory: build/moth-firmware
         run: |
           sha256sum -c SHA256SUMS
-          zip -q ../moth-firmware.zip PolyendPlay_Moth.ppf PlayPlus_Moth.ppf \
+          zip -qr ../moth-firmware.zip split_presets.py Play/Moth/Presets PlayPlus/Moth/Presets PolyendPlay_Moth.ppf PlayPlus_Moth.ppf \
             LICENSE THIRD_PARTY.md README.md REVISION SHA256SUMS licenses/*.txt licenses/puff.h \
-            sdk/LICENSE sdk/THIRD_PARTY.md
+            sdk/LICENSE sdk/THIRD_PARTY.md Play/Moth/Engines/* PlayPlus/Moth/Engines/*
       - name: Upload PolyendPlay_Moth.ppf
         uses: actions/upload-artifact@v7
         with:

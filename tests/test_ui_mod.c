@@ -41,12 +41,12 @@ static const mod_pin_t *pin_at(const modv_view_t *v, int src, int di)
 {
     int slot = mod_view_pin_slot(v, src, di);
 
-    return slot >= 0 ? &v->vm.pin[v->track][slot] : NULL;
+    return slot >= 0 ? &v->vm.pin[slot] : NULL;
 }
 
 static int slots_used(const modv_view_t *v)
 {
-    return v->vm.npins[v->track];
+    return v->npins;
 }
 
 static int dest_of(int kind, const char *name)
@@ -361,6 +361,98 @@ static void test_clear_pin(void)
     ui_mod_button(&c, UI_BTN_PAGE_UP, true);
 }
 
+static struct {
+    int track, kind, index, a, b;
+    float value;
+} queued[3];
+static int queued_count;
+
+static int queue_sink(void *user, int track, int kind, int index,
+                      int a, int b, float value)
+{
+    (void)user;
+    if (queued_count == 3) return -1;
+    int i = queued_count++;
+    queued[i].track = track;
+    queued[i].kind = kind;
+    queued[i].index = index;
+    queued[i].a = a;
+    queued[i].b = b;
+    queued[i].value = value;
+    return 0;
+}
+
+static void test_delayed_hold(void)
+{
+    modv_view_t v;
+    setup();
+    queued_count = 0;
+    mod_view_set_sink(queue_sink, NULL);
+    ui_mod_pad(&c, 1, 2, 100, true);
+    ui_mod_encoder(&c, 4);
+    ui_mod_encoder(&c, -11);
+    ui_mod_pad(&c, 1, 2, 0, false);
+    CHECK(queued_count == 3, "press and turns queued before control update");
+    for (int i = 0; i < queued_count; ++i)
+        CHECK(mod_cmd_apply(queued[i].track, queued[i].kind, queued[i].index,
+                            queued[i].a, queued[i].b, queued[i].value) == MOD_OK,
+              "control queue accepted command");
+    mod_view_read(2, &v);
+    const mod_pin_t *pin = pin_at(&v, 2, 1);
+    CHECK(pin && pin->depth == 28, "queued turns accumulate on new route");
+    mod_view_set_sink(mod_test_sink, NULL);
+}
+
+static void test_hold_depth(void)
+{
+    modv_view_t v;
+    setup();
+    ui_mod_pad(&c, 1, 2, 100, true);
+    char left[48], right[24];
+    ui_mod_header_text(&c, left, sizeof left, right, sizeof right);
+    CHECK(strstr(left, "TURN FOR DEPTH") != NULL, "held pad explains encoder");
+    ui_mod_encoder(&c, -40);
+    mod_view_read(2, &v);
+    CHECK(pin_at(&v, 2, 1)->depth == -5, "held turn crosses zero");
+    CHECK(ui_mod_scroll() == 0 && ui_mod_page() == UI_MOD_PAGE_MATRIX,
+          "held turn stays on the same matrix row");
+    ui_mod_button(&c, UI_BTN_SHIFT, true);
+    ui_mod_encoder(&c, 2);
+    ui_mod_button(&c, UI_BTN_SHIFT, false);
+    mod_view_read(2, &v);
+    CHECK(pin_at(&v, 2, 1)->depth == 35, "shift after press is coarse");
+    ui_mod_pad(&c, 0, 1, 100, true);
+    ui_mod_pad(&c, 1, 2, 0, false);
+    ui_mod_encoder(&c, 150);
+    mod_view_read(2, &v);
+    CHECK(pin_at(&v, 1, 0)->depth == 100 && pin_at(&v, 2, 1)->depth == 35,
+          "only the most recent pad owns depth");
+    ui_mod_encoder(&c, -250);
+    ui_mod_pad(&c, 0, 1, 0, false);
+    ui_mod_encoder(&c, 1);
+    mod_view_read(2, &v);
+    CHECK(pin_at(&v, 1, 0)->depth == -100 && ui_mod_scroll() == 1,
+          "clamp low and restore scrolling on release");
+    ui_mod_pad(&c, 0, 2, 100, true);
+    ui_mod_encoder(&c, 4);
+    mod_view_read(2, &v);
+    CHECK(pin_at(&v, 2, 1)->depth == 39, "scroll offset selects existing route");
+    ui_mod_set_track(3);
+    ui_mod_encoder(&c, 1);
+    CHECK(ui_mod_scroll() == 1, "track switch cancels hold");
+    ui_mod_pad(&c, 0, 0, 100, true);
+    open_knobs();
+    ui_mod_button(&c, UI_BTN_PAGE_UP, true);
+    ui_mod_encoder(&c, -1);
+    CHECK(ui_mod_scroll() == 0, "page switch cancels hold");
+    ui_mod_button(&c, UI_BTN_SHIFT, true);
+    ui_mod_pad(&c, 1, 0, 100, true);
+    ui_mod_button(&c, UI_BTN_SHIFT, false);
+    ui_mod_encoder(&c, 1);
+    mod_view_read(3, &v);
+    CHECK(!v.npins && ui_mod_scroll() == 1, "Shift tap deletes without grabbing");
+}
+
 static void test_scroll(void)
 {
     char left[64], right[24];
@@ -456,7 +548,7 @@ static void test_track_columns(void)
     ui_mod_set_track(0);
     CHECK(ui_mod_active_track() == 0, "column 16 row 1 selects T01");
     mod_view_read(0, &v);
-    CHECK(v.vm.npins[0] == 0, "T01 has no pins");
+    CHECK(v.npins == 0, "T01 has no pins");
     header(left, sizeof left, right, sizeof right);
     CHECK(strncmp(left, "T01 WAVETABLE // ", 17) == 0,
           "the header follows the track and its engine");
@@ -620,9 +712,9 @@ static void test_default_stop(void)
         for (i = 0; i < 400; i++) {
             ui_mod_knob(&c, f[k].cell, 1, 0);
             mod_view_read(tr, &v);
-            cur = f[k].cell == 5 ? v.vm.env[tr][0].a_ms
-                : f[k].cell == 6 ? v.vm.env[tr][0].d_ms
-                                 : v.vm.env[tr][0].r_ms;
+            cur = f[k].cell == 5 ? v.vm.env[0].a_ms
+                : f[k].cell == 6 ? v.vm.env[0].d_ms
+                                 : v.vm.env[0].r_ms;
             if (cur >= f[k].def) { hit = cur; break; }
         }
         CHECK(hit == f[k].def,
@@ -641,7 +733,7 @@ static float l1_rate(void)
     int t = ui_mod_active_track();
 
     mod_view_read(t, &v);
-    return v.vm.lfo[t][0].rate_hz;
+    return v.vm.lfo[0].rate_hz;
 }
 
 static void test_rate_boot_default(void)
@@ -682,14 +774,14 @@ static void test_shape_boot_default(void)
     ui_mod_pad(&c, 0, 1, 100, true);
     ui_mod_knob_map(&c, 0, s15);
     mod_view_read(ui_mod_active_track(), &v);
-    CHECK(v.vm.lfo[ui_mod_active_track()][1].shape == 1, "L2 boots SAW");
+    CHECK(v.vm.lfo[1].shape == 1, "L2 boots SAW");
     ui_mod_knob(&c, 5, 1, 0);
     c.hl = 5;
     c.shift = 1;
     ui_mod_button(&c, UI_BTN_ENC, true);
     c.shift = 0;
     mod_view_read(ui_mod_active_track(), &v);
-    CHECK(v.vm.lfo[ui_mod_active_track()][1].shape == 1, "SHAPE reset returns L2 to SAW");
+    CHECK(v.vm.lfo[1].shape == 1, "SHAPE reset returns L2 to SAW");
 }
 
 static void test_lfo_board(void)
@@ -776,7 +868,7 @@ static void test_lfo_board(void)
     ui_mod_knob_map(&c, 0, s15);
     CHECK(strcmp(s15[11].value, "AD LOOP") == 0, "OFF -> AD LOOP");
     mod_view_read(2, &v);
-    CHECK(v.vm.env[2][0].loop == MOD_ENV_LOOP_AD,
+    CHECK(v.vm.env[0].loop == MOD_ENV_LOOP_AD,
           "the command reached the model");
 
     focus_column(6);
@@ -975,6 +1067,8 @@ int main(int argc, char **argv)
     test_patch_focus_remove();
     test_clear_pin();
     setup();
+    test_delayed_hold();
+    test_hold_depth();
     test_scroll();
     setup();
     test_page_switch();

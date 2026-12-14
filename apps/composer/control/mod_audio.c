@@ -110,6 +110,7 @@ void mod_audio_reset(mod_audio_t *m)
         for (t = 0; t < MOD_AUDIO_TRACKS; t++)
             engine_mix_mod(m->engine, t, 0.0f, 0.0f);
     }
+    memset(m->slew_groups, 0, sizeof m->slew_groups);
     memset(m->slew, 0, sizeof m->slew);
     memset(m->had_pins, 0, sizeof m->had_pins);
     m->had_pins_mask = 0u;
@@ -140,54 +141,90 @@ static int insert_ui(const mod_audio_t *m, int track, int idx,
     return 1;
 }
 
-static void apply_track(mod_audio_t *m, int track,
-                        const float target[MOD_AUDIO_DEST_COUNT])
+#define ALL_GROUPS ((1u << ((MOD_AUDIO_DEST_COUNT + 3) / 4)) - 1u)
+_Static_assert(MOD_AUDIO_DEST_COUNT <= 64, "four destinations per group");
+
+/* The prepared path reads only groups with a nonzero target or a
+ * decaying offset. The direct evaluator supplies unquantized floats. */
+static void apply_track(mod_audio_t *m, int track, const float *target,
+                        const int16_t *q, unsigned groups, int skip_engine)
 {
     engine_t *e = m->engine;
     fx_t *fx = m->fx;
-    float s[MOD_AUDIO_DEST_COUNT];
-    int any = 0;
-    int eng = 0;
-    int d;
+    float s[MOD_AUDIO_DEST_COUNT] = {0};
+    unsigned active = 0;
+    int d, engine_end = 0;
 
-    for (d = 0; d < MOD_AUDIO_DEST_COUNT; d++) {
-        float tv = target[d];
-        float v;
-
-        if (!(tv == tv) || tv < -1.0f || tv > 1.0f) tv = 0.0f;
-        v = (float)m->slew[track][d] * MOD_AUDIO_QLSB;
-        v += (tv - v) * MOD_AUDIO_SLEW;
-        if (tv == 0.0f && v < MOD_AUDIO_EPS && v > -MOD_AUDIO_EPS) v = 0.0f;
-        v = clampf(v, -1.0f, 1.0f);
-        m->slew[track][d] = (int16_t)(v * MOD_AUDIO_Q15);
-        if (v != 0.0f) any = 1;
-        s[d] = v;
-        if (d < MOD_AUDIO_ENGINE_MAX && v != 0.0f) eng = 1;
+    groups |= m->slew_groups[track];
+    while (groups) {
+        int base = __builtin_ctz(groups) * 4;
+        groups &= groups - 1;
+        for (d = base; d < base + 4 && d < MOD_AUDIO_DEST_COUNT; ++d) {
+            float tv = target ? target[d] :
+                       (q && !(skip_engine && d < MOD_AUDIO_ENGINE_MAX)
+                            ? q[d] * MOD_AUDIO_QLSB : 0.f);
+            if (tv == 0.f && !m->slew[track][d]) continue;
+            if (!(tv == tv) || tv < -1.f || tv > 1.f) tv = 0.f;
+            float v = (float)m->slew[track][d] * MOD_AUDIO_QLSB;
+            v += (tv - v) * MOD_AUDIO_SLEW;
+            if (tv == 0.f && v < MOD_AUDIO_EPS && v > -MOD_AUDIO_EPS) v = 0.f;
+            v = clampf(v, -1.f, 1.f);
+            m->slew[track][d] = (int16_t)(v * MOD_AUDIO_Q15);
+            if (v != 0.f) {
+                active |= 1u << (base / 4);
+                if (d < MOD_AUDIO_ENGINE_MAX) engine_end = d + 1;
+            }
+            s[d] = v;
+        }
     }
-
-    if (!any) {
+    m->slew_groups[track] = (uint16_t)active;
+    if (!active) {
         if (m->had_pins[track])
             clear_track(m, track, m->had_pins[track] > 1);
         return;
     }
-    m->had_pins[track] = (uint8_t)(eng ? 2 : 1);
+    m->had_pins[track] = (uint8_t)(engine_end ? 2 : 1);
     m->had_pins_mask |= (uint16_t)(1u << track);
 
     if (e) {
-        if (eng) {
+        if (engine_end) {
             engine_mod_begin(e, track);
-            for (d = 0; d < MOD_AUDIO_ENGINE_MAX; d++) {
+#ifdef MOTH_MODULES
+            engine_track_t *tr = &e->tracks[track];
+            const module_mod_map_t *map = engine_module_mod_map(tr->type);
+#endif
+            for (d = 0; d < engine_end; d++) {
                 const engine_param_info_t *pi;
                 float span;
 
                 if (s[d] == 0.0f) continue;
-                pi = engine_param_info(e->tracks[track].type, d);
+                int id = d;
+#ifdef MOTH_MODULES
+                if (map) {
+                    if (d >= map->count) continue;
+                    id = map->id[d];
+                    if (id >= ENGINE_MAX_PARAMS) {
+                        /* Bipolar plugin range spans two units. Keep the
+                         * transient offset separate from the saved Q15 base. */
+                        float offset = 2.f * s[d];
+                        if (!tr->track_state[MODULE_OFFSET_ACTIVE]) {
+                            tr->track_state[MODULE_OFFSET_ACTIVE] = 1;
+                            module_extra_changed(tr->track_state);
+                        }
+                        memcpy(tr->track_state + MODULE_BASE_BYTES +
+                               (id - ENGINE_MAX_PARAMS) * sizeof offset,
+                               &offset, sizeof offset);
+                        continue;
+                    }
+                }
+#endif
+                pi = engine_param_info(e->tracks[track].type, id);
                 /* Enum/step parameters are excluded: see mod_audio.h. */
                 if (!pi || pi->kind != ENGINE_PARAM_CONTINUOUS) continue;
                 span = pi->max - pi->min;
                 if (!(span > 0.0f)) continue;
-                engine_param_mod(e, track, d,
-                    denorm_of(norm_of(engine_param_value(e, track, d),
+                engine_param_mod(e, track, id,
+                    denorm_of(norm_of(engine_param_value(e, track, id),
                                       pi->min, span) + s[d],
                               pi->min, span));
             }
@@ -250,7 +287,7 @@ static void apply_track(mod_audio_t *m, int track,
 }
 
 #ifdef MOD_AUDIO_HAVE_MATRIX
-/* Real matrix evaluator: count this track's active pins first (0 -> the
+/* Real matrix evaluator: check for a live pin first (0 -> the
  * applier does nothing), then evaluate once into the model's destination
  * array and compact it into this layer's layout.  Engine destinations keep
  * their param id; MIX/FX move to the compact tail. */
@@ -258,7 +295,6 @@ static int matrix_eval(void *user, int track, float out[MOD_AUDIO_DEST_COUNT])
 {
     mod_audio_t *m = user;
     float raw[MOD_DEST_COUNT];
-    int pins = 0;
     int type;
     int slot;
     int d;
@@ -266,11 +302,19 @@ static int matrix_eval(void *user, int track, float out[MOD_AUDIO_DEST_COUNT])
     if (!m || !m->engine || track < 0 || track >= MOD_AUDIO_TRACKS) return 0;
     type = m->engine->tracks[track].type;
     for (slot = 0; slot < MOD_PINS_PER_TRACK; slot++)
-        if (mod_pin_active(track, type, slot)) pins++;
-    if (pins <= 0) return 0;
+        if (mod_pin_active(track, type, slot)) break;
+    if (slot == MOD_PINS_PER_TRACK) return 0;
+    /* All evaluator callers clear the destination array first. */
     mod_eval_track(track, raw);
-    memset(out, 0, sizeof(float) * MOD_AUDIO_DEST_COUNT);
-    for (d = 0; d < MOD_AUDIO_ENGINE_MAX; d++) out[d] = raw[d];
+#ifdef MOTH_MODULES
+    const module_mod_map_t *map = engine_module_mod_map(type);
+    if (map) {
+        for (d = 0; d < map->count; ++d) out[d] = raw[mod_plugin_dest(map->id[d])];
+    } else
+#endif
+    {
+        for (d = 0; d < MOD_AUDIO_ENGINE_MAX; d++) out[d] = raw[d];
+    }
     out[MOD_AUDIO_VOLUME] = raw[MOD_DEST_VOLUME];
     out[MOD_AUDIO_PAN] = raw[MOD_DEST_PAN];
     out[MOD_AUDIO_SEND_A] = raw[MOD_DEST_SEND_A];
@@ -281,7 +325,7 @@ static int matrix_eval(void *user, int track, float out[MOD_AUDIO_DEST_COUNT])
     out[MOD_AUDIO_DUCK_THRS] = raw[MOD_DEST_DUCK_THRS];
     out[MOD_AUDIO_FLT_CUTOFF] = raw[MOD_DEST_FLT_CUTOFF];
     out[MOD_AUDIO_FLT_RESO] = raw[MOD_DEST_FLT_RESO];
-    return pins;
+    return 1;
 }
 #endif
 
@@ -337,7 +381,7 @@ void mod_audio_block(void *user, uint32_t frames)
             memset(target, 0, sizeof target);
             pins = eval(m, t, target);
             if (pins <= 0 && !m->had_pins[t]) continue;
-            apply_track(m, t, target);
+            apply_track(m, t, target, NULL, ALL_GROUPS, 0);
         }
         if (k == MOD_AUDIO_TRACKS) m->rr = 0u;
         m->blocks++;
@@ -358,7 +402,7 @@ void mod_audio_block(void *user, uint32_t frames)
         memset(target, 0, sizeof target);
         pins = eval(m->eval_user ? m->eval_user : m, t, target);
         if (pins <= 0 && !m->had_pins[t]) continue;
-        apply_track(m, t, target);
+        apply_track(m, t, target, NULL, ALL_GROUPS, 0);
     }
     if (k == MOD_AUDIO_TRACKS) m->rr = 0u;
     m->blocks++;
@@ -380,7 +424,7 @@ static int16_t q15_of(float v)
 {
     float s;
 
-    if (!(v == v)) return 0;
+    if (v == 0.f || !(v == v)) return 0;
     s = v * MOD_AUDIO_Q15;
     if (s >= 32767.0f) return 32767;
     if (s <= -32768.0f) return -32768;
@@ -409,13 +453,19 @@ static void prep_block(mod_audio_t *m, uint32_t b)
     }
 #endif
     if (eval) {
-        for (t = 0; t < MOD_AUDIO_TRACKS; t++) {
-            if (!((mask >> t) & 1u)) continue;
+        while (mask) {
+            t = __builtin_ctz(mask);
+            mask &= mask - 1u;
             f->type[t] = m->engine ? m->engine->tracks[t].type : 0u;
             memset(target, 0, sizeof target);
             if (eval(user, t, target) <= 0) continue;
-            for (d = 0; d < MOD_AUDIO_DEST_COUNT; d++)
-                f->q[t][d] = q15_of(target[d]);
+            unsigned groups = 0;
+            for (d = 0; d < MOD_AUDIO_DEST_COUNT; d++) {
+                int16_t q = q15_of(target[d]);
+                f->q[t][d] = q;
+                if (q) groups |= 1u << (d / 4);
+            }
+            f->groups[t] = (uint16_t)groups;
             f->mask |= (uint16_t)(1u << t);
         }
     }
@@ -477,10 +527,9 @@ static void block_prepared(mod_audio_t *m)
 {
     uint32_t b = m->blocks;
     const mod_prep_frame_t *f = &m->frame[b & (MOD_PREP_SLOTS - 1u)];
-    float target[MOD_AUDIO_DEST_COUNT];
     uint16_t mask;
     uint32_t t0;
-    int t, k, d;
+    int t;
 
 #ifdef MOD_AUDIO_HAVE_MATRIX
     if (!m->eval && !mod_active_track_mask() && !m->had_pins_mask) {
@@ -496,28 +545,27 @@ static void block_prepared(mod_audio_t *m)
     m->prep_hits++;
     mask = (uint16_t)(f->mask | m->had_pins_mask);
     t0 = m->cycles ? m->cycles() : 0u;
-    for (k = 0; k < MOD_AUDIO_TRACKS; k++) {
-        t = (m->rr + k) % MOD_AUDIO_TRACKS;
-        if (k > 0 && m->cycles && (uint32_t)(m->cycles() - t0) > m->cap) {
-            m->rr = (uint8_t)t;
+    /* Start at the first active track at or after rr, wrapping once.
+     * Charge the cycle cap between actual tracks, never for empty ones. */
+    unsigned start = m->rr;
+    m->rr = 0u;
+    while (mask) {
+        unsigned high = mask & (0xffffu << start);
+        t = __builtin_ctz(high ? high : mask);
+        note_engine_type(m, t);
+        if ((f->mask >> t) & 1u) {
+            int changed = m->engine && f->type[t] != m->engine->tracks[t].type;
+            apply_track(m, t, NULL, f->q[t], f->groups[t], changed);
+        } else if (m->had_pins[t]) {
+            apply_track(m, t, NULL, NULL, 0, 0);
+        }
+        mask &= ~(1u << t);
+        if (mask && m->cycles && (uint32_t)(m->cycles() - t0) > m->cap) {
+            m->rr = (uint8_t)((t + 1) % MOD_AUDIO_TRACKS);
             m->capped++;
             break;
         }
-        if (!((mask >> t) & 1u)) continue;
-        note_engine_type(m, t);
-        if ((f->mask >> t) & 1u) {
-            for (d = 0; d < MOD_AUDIO_DEST_COUNT; d++)
-                target[d] = (float)f->q[t][d] * MOD_AUDIO_QLSB;
-            /* Pins read for another engine type: not this engine's ids. */
-            if (m->engine && f->type[t] != m->engine->tracks[t].type)
-                memset(target, 0, sizeof(float) * MOD_AUDIO_ENGINE_MAX);
-        } else {
-            if (!m->had_pins[t]) continue;
-            memset(target, 0, sizeof target);
-        }
-        apply_track(m, t, target);
     }
-    if (k == MOD_AUDIO_TRACKS) m->rr = 0u;
     m->blocks = b + 1u;
 }
 

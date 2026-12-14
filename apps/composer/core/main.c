@@ -11,6 +11,10 @@
  * The only libplay calls in this repository live in this app.
  */
 #include "composer_internal.h"
+#include "app_modules.h"
+#ifdef MOTH_MODULES
+#include "apps/composer/plugins/psyn.h"
+#endif
 #include "usb_syslog.h"
 #include "mod_view.h"
 #include "boot_order.h"
@@ -346,7 +350,7 @@ static inline void loop_probe_next(loop_probe_t *probe, const char *next)
 #endif
 }
 
-static volatile uint32_t g_guard_count;
+volatile uint32_t g_guard_count;
 #if P2_DIAG
 static volatile int g_overload;
 #endif
@@ -556,8 +560,35 @@ int seq_cmd_push(uint8_t type, uint8_t scope, uint16_t a,
 /* ------------------------------------------------------------- commands --- */
 
 
+#ifdef MOTH_MODULES
+static void sync_midi_track(int t)
+{
+    const engine_track_t *tr = &g_engine.tracks[t];
+    /* Audio owns both this mask and route changes. A track leaving
+     * MIDI needs one final ALL_OFF, then no work on later blocks. */
+    static uint16_t routed;
+    if (tr->type == ENGINE_ID_MIDI) {
+        midi_io_audio_route(t, (int)tr->params_target[0], (int)tr->params_target[1]);
+        routed |= (uint16_t)(1u << t);
+    } else if (routed & (1u << t)) {
+        midi_io_audio_route(t, 0, 0);
+        routed &= ~(1u << t);
+    }
+}
+#endif
+
 APP_RAMFUNC_HI __attribute__((optimize("Os"))) static void apply_cmd(const cmd_t *c)
 {
+#ifdef MOTH_MODULES
+    if (c->scope < MIDI_IO_TRACKS && g_engine.tracks[c->scope].type == ENGINE_ID_MIDI &&
+        (c->type == CMD_NOTE_ON || c->type == CMD_NOTE_OFF)) {
+        sync_midi_track(c->scope);
+        midi_io_audio_note(&(seq_event_t){.track = c->scope, .note = c->a,
+            .velocity = c->type == CMD_NOTE_ON ? (uint8_t)c->value : 0,
+            .flags = c->type == CMD_NOTE_ON ? SEQ_EVF_ON : SEQ_EVF_OFF});
+        return;
+    }
+#endif
     switch (c->type) {
     case CMD_NOTE_ON:
 #ifdef MOD_DEST_COUNT
@@ -596,6 +627,7 @@ APP_RAMFUNC_HI __attribute__((optimize("Os"))) static void apply_cmd(const cmd_t
             if (c->scope < FX_MAX_TRACKS)
                 g_fx.trk_sends[c->scope].post_fader = c->value >= 0.5f ? 1u : 0u;
         } else if (c->domain == CMD_DOMAIN_ALL_OFF) {
+            midi_io_audio_note(&(seq_event_t){.track = c->scope, .flags = SEQ_EVF_ALL_OFF});
             engine_track_all_notes_off(&g_engine, c->scope);
         } else if (c->domain == CMD_DOMAIN_FILTER) {
             engine_filter_param(&g_engine, c->scope, c->a, c->value);
@@ -620,11 +652,7 @@ APP_RAMFUNC_HI __attribute__((optimize("Os"))) static void apply_cmd(const cmd_t
 #endif
         break;
     case CMD_VOICE_MODE:
-        /* MONO only caps the live track; POLY restores the base
-         * polyphony stored in the engine track. */
-        engine_set_polyphony(&g_engine, c->scope,
-                             c->a ? 1 :
-                             engine_polyphony_base(&g_engine, c->scope));
+        engine_set_polyphony(&g_engine, c->scope, proj_voice_limit(c->a));
         break;
     case CMD_TRACK_SNAPSHOT:
         if (c->scope < PROJ_TRACKS) {
@@ -634,6 +662,9 @@ APP_RAMFUNC_HI __attribute__((optimize("Os"))) static void apply_cmd(const cmd_t
 
             if (g_engine.tracks[t].type != sn->engine)
                 engine_set_type(&g_engine, t, sn->engine);
+#ifdef MOTH_MODULES
+            app_patch_extra(t, sn->engine, sn->env_ext);
+#endif
             for (i = 0; i < (int)sn->param_count && i < PROJ_PARAMS; i++)
                 engine_param(&g_engine, t, i, sn->param[i]);
             engine_filter_apply(&g_engine, t, sn->filter);
@@ -649,9 +680,7 @@ APP_RAMFUNC_HI __attribute__((optimize("Os"))) static void apply_cmd(const cmd_t
             }
             engine_set_volume(&g_engine, t, sn->level);
             engine_set_pan(&g_engine, t, sn->pan);
-            engine_set_polyphony(&g_engine, t,
-                                 sn->voice_mode ? 1 :
-                                 engine_polyphony_base(&g_engine, t));
+            engine_set_polyphony(&g_engine, t, proj_voice_limit(sn->voice_mode));
             engine_flush_params(&g_engine);
         }
         break;
@@ -844,6 +873,13 @@ APP_RAMFUNC_HI static void drain_apply(void *user, const seq_event_t *ev)
         seq_apply_event_state(d->engine, ev, d->state);
         return;
     }
+    /* Drop only queued note-ons for a newly muted lane. Let releases
+     * through to both MIDI and the engine, including the track ALL_OFF. */
+    if ((ev->flags & SEQ_EVF_ON) && !(ev->flags & SEQ_EVF_OFF) &&
+        g_la.seq.track[ev->track].cfg.mute) return;
+#ifdef MOTH_MODULES
+    sync_midi_track(ev->track);
+#endif
     midi_io_audio_note(ev);             /* MIDI out: lock-free queue only */
 #ifdef SIM_BUILD
     if (ev->flags & (SEQ_EVF_ON | SEQ_EVF_OFF))
@@ -995,6 +1031,9 @@ APP_RAMFUNC_HI static void audio_cb(float *left, float *right, size_t frames)
             apply_cmd(&c);
             if (c.type == CMD_ENGINE) break;
         }
+#ifdef MOTH_MODULES
+        for (int t = 0; t < MIDI_IO_TRACKS; ++t) sync_midi_track(t);
+#endif
         /* Automation: once per 32-frame block from the SRAM event window.
          * The window refills only on pattern/automation changes, so the
          * per-block cost is a few comparisons per lane. */
@@ -1478,6 +1517,17 @@ int main(void)
     boot_screen("display");
     boot_order_record(BOOT_DISPLAY);
     hal_keypad_init();
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
+    /* The pinned SDK writes ADC1+0x08 (HC2), leaving CFG inherited from
+     * the loader. Set CFG before the mux starts its first HC0 conversion.
+     * RT1051: IPG/2 then /4, 12-bit mode, long sample for the analog mux.
+     * At 528/600 MHz this gives 16.5/18.75 MHz on the ADC. */
+    volatile uint32_t *ccgr1 = (volatile uint32_t *)0x400fc06cu;
+    volatile uint32_t *adc1_cfg = (volatile uint32_t *)0x400c4044u;
+    *ccgr1 |= 3u << 16;
+    (void)*ccgr1;
+    *adc1_cfg = 1u | (2u << 5) | (2u << 2) | (1u << 4);
+#endif
     hal_buttons_mux_init();
     hal_encoder_init();
     encoder_path_reset((int32_t)hal_encoder_detents());
@@ -1520,6 +1570,9 @@ int main(void)
     composer_undo_set_clock(hal_millis);
 
     hal_debug_stage = 0x54;
+#ifdef MOTH_MODULES
+    psyn_register();
+#endif
     boot_screen("demo");
     load_demo();
     boot_order_record(BOOT_ENGINE);   /* engine_init built the sine table */
@@ -1543,6 +1596,7 @@ int main(void)
             boot_order_record(BOOT_ENGINE);
         }
     }
+    app_modules_service();
     boot_order_record(BOOT_PROJECT_LOAD);
     /* Boot is CHROMATIC whatever the autosave's live scale was; the
      * project's own scale still applies when it is loaded from PROJECT. */
@@ -1868,6 +1922,16 @@ int main(void)
                     mp->metronome_flags);
             }
 
+#ifdef MOTH_MODULES
+            /* Drain the panel and USB first. A tight idle loop can make
+             * many passes per millisecond. Preloads remain synchronous. */
+            static uint32_t last_modules_ms;
+            if (had_input || now_ms != last_modules_ms) {
+                last_modules_ms = now_ms;
+                loop_probe_next(&loop_probe, "MODULES");
+                app_modules_service();
+            }
+#endif
             loop_probe_next(&loop_probe, "MIRROR");
             if (due & MAIN_DUE_MIRROR) {
                 if (sched_st.ui_dirty || sched_st.led_dirty || g_playing)
@@ -1927,8 +1991,7 @@ int main(void)
                         if (sig != g_ui_sent_sig) {
                             if (u4_active_overlay() == U4_OV_PROJECT)
                                 g_loop_op = "PROJECT-DRAW";
-                            ui_build();
-                            ui_send_start(g_ui_sig);
+                            ui_send_start(sig);
                         }
                     }
                 }

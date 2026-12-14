@@ -233,6 +233,8 @@ static void test_mixer_and_sends(void)
     r.ev.v[0][MOD_AUDIO_SEND_A] = 0.5f;
     rig_render(&r, l1, r1, 8);
     CHECK(rms(l1, 8 * BLOCK) < rms(l0, 8 * BLOCK), "volume mod lowers the level");
+    CHECK(rms(r1 + 6 * BLOCK, 2 * BLOCK) < 0.01f * rms(l1 + 6 * BLOCK, 2 * BLOCK),
+          "mixer-only route pans rendered PCM left after the ramp");
     CHECK(engine_modulated_pan(&r.e, 0) < -0.3f, "pan modulation applied");
     CHECK(r.fx.trk_sends[0].send_a_mod > 0.2f, "send A mod applied");
     CHECK(r.fx.trk_sends[0].send_a == 0.0f, "stored send A base untouched");
@@ -245,6 +247,7 @@ static void test_mixer_and_sends(void)
         engine_render_raw(&r.e, l, rr, BLOCK);
     }
     CHECK(r.fx.trk_sends[0].send_a_mod == 0.0f, "send A returns to base");
+    CHECK(r.e.tracks[0].gain_l == r.e.tracks[0].gain_r, "mixer gains return to center");
     CHECK(engine_modulated_pan(&r.e, 0) == 0.0f, "pan returns to base");
     CHECK(engine_modulated_volume(&r.e, 0) > 0.7f, "volume returns to base");
 }
@@ -576,6 +579,33 @@ static void l1_patch(rig_t *r, int id)
     (void)mod_pin_set(0, 1, MOD_SRC_L1, MOD_DEST_PAN, 40);
 }
 
+static void test_sparse_prep_cap(void)
+{
+    static rig_t r;
+    rig_init(&r, 0);
+    r.m.cycles = fake_cycles;
+    r.m.cap = 5000u;
+    for (int t = 5; t < 16; t += 10) {
+        r.ev.npins[t] = 2;
+        r.ev.v[t][MOD_AUDIO_SEND_A] = 0.5f;
+        r.ev.v[t][MOD_AUDIO_FLT_RESO] = 0.25f;
+    }
+    mod_audio_prep_enable(&r.m, 1);
+    mod_audio_prep_run(&r.m, MOD_PREP_HORIZON);
+    mod_audio_block(&r.m, BLOCK);
+    CHECK(served_tracks(&r) == 1 && r.m.capped == 1, "idle tracks cost no cap");
+    mod_audio_block(&r.m, BLOCK);
+    CHECK(served_tracks(&r) == 2, "sparse round robin reaches the last track");
+    CHECK(r.m.slew[15][MOD_AUDIO_FLT_RESO] > 0, "partial final group applied");
+    r.ev.npins[5] = r.ev.npins[15] = 0;
+    for (int b = 0; b < 128; ++b) {
+        mod_audio_prep_run(&r.m, MOD_PREP_HORIZON);
+        mod_audio_block(&r.m, BLOCK);
+    }
+    CHECK(!r.m.had_pins_mask && !served_tracks(&r), "prepared tails return to zero");
+    mod_audio_prep_enable(&r.m, 0);
+}
+
 /* Prepared frames reproduce the direct path block for block (targets are
  * Q15 in the frame, so within a few LSB), and every block is a hit. */
 static void test_prep_matches_direct(void)
@@ -770,6 +800,7 @@ int main(void)
     test_matrix_env_rand_mix();
     test_determinism();
     test_cycle_cap();
+    test_sparse_prep_cap();
     test_prep_matches_direct();
     test_prep_event_latency();
     test_prep_miss_holds();

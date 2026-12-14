@@ -31,6 +31,7 @@ typedef enum {
     UI_MODE_COUNT
 } ui_mode_t;
 
+#define STEP_PAD_SELECTED 0x20u
 #define STEP_PAD_LOCKED 0x10u
 #define STEP_ROW_ROOT   0x01u      /* the row holds the scale's root note */
 #define STEP_ROW_DEAD   0x02u      /* the row is outside C1..C6           */

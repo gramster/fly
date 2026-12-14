@@ -81,6 +81,7 @@ typedef struct {
     _Atomic uint32_t published;     /* block + 1 when ready, 0 = writing  */
     uint16_t mask;                  /* tracks the evaluator found pins on */
     uint8_t type[MOD_AUDIO_TRACKS]; /* engine type the pins were read for */
+    uint16_t groups[MOD_AUDIO_TRACKS]; /* four destinations per bit */
     int16_t q[MOD_AUDIO_TRACKS][MOD_AUDIO_DEST_COUNT];
 } mod_prep_frame_t;
 
@@ -90,6 +91,7 @@ typedef struct {
     mod_audio_eval_fn eval;
     void *eval_user;
 
+    uint16_t slew_groups[MOD_AUDIO_TRACKS];
     int16_t slew[MOD_AUDIO_TRACKS][MOD_AUDIO_DEST_COUNT];
     uint8_t had_pins[MOD_AUDIO_TRACKS];
     uint8_t ins_p_was[MOD_AUDIO_TRACKS];

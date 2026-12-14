@@ -5949,7 +5949,7 @@ static const int16_t WT_FAST_DATA wt_t19_f5_g6[5] = {
       2081,  1453, -2081, -1453,  2081,
 };
 
-static const wt_frame_t wt_frames[] = {
+static const wt_frame_t WT_FAST_DATA wt_frames[] = {
     { /* BASIC sine */ { { wt_t0_f0_g0, 24u }, { wt_t0_f0_g1, 26u }, { wt_t0_f0_g1, 26u }, { wt_t0_f0_g3, 27u }, { wt_t0_f0_g4, 28u }, { wt_t0_f0_g5, 29u }, { wt_t0_f0_g6, 30u } } },
     { /* BASIC tri */ { { wt_t0_f1_g0, 24u }, { wt_t0_f1_g1, 26u }, { wt_t0_f1_g2, 26u }, { wt_t0_f1_g3, 27u }, { wt_t0_f1_g4, 28u }, { wt_t0_f1_g5, 29u }, { wt_t0_f1_g6, 30u } } },
     { /* BASIC saw */ { { wt_t0_f2_g0, 24u }, { wt_t0_f2_g1, 26u }, { wt_t0_f2_g2, 26u }, { wt_t0_f2_g3, 27u }, { wt_t0_f2_g4, 28u }, { wt_t0_f2_g5, 29u }, { wt_t0_f2_g6, 30u } } },
@@ -6062,7 +6062,7 @@ static const wt_frame_t wt_frames[] = {
     { /* ROBOT ROBOT #5 */ { { wt_t19_f5_g0, 24u }, { wt_t19_f5_g1, 26u }, { wt_t19_f5_g2, 26u }, { wt_t19_f5_g3, 27u }, { wt_t19_f5_g4, 28u }, { wt_t19_f5_g5, 29u }, { wt_t19_f5_g6, 30u } } },
 };
 
-const wt_table_t wt_tables[WT_TABLES] = {
+const wt_table_t WT_FAST_DATA wt_tables[WT_TABLES] = {
     { &wt_frames[0], 4 },    /* BASIC */
     { &wt_frames[4], 6 },    /* PWM */
     { &wt_frames[10], 4 },    /* ANLG */

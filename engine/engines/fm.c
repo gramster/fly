@@ -1,6 +1,17 @@
 #include "../engine.h"
 #include "../dsp.h"
 #include "../ram.h"
+#ifdef MOTH_MODULES
+#undef ENGINE_RAMFUNC
+#undef ENGINE_RAMFUNC_HI
+#undef ENGINE_RAMCODE_HI
+#define ENGINE_RAMFUNC __attribute__((section(".moth_fm"), noinline))
+#define ENGINE_RAMFUNC_HI ENGINE_RAMFUNC
+#define ENGINE_RAMCODE_HI __attribute__((section(".moth_fm")))
+#define MODULE_VOICE ENGINE_RAMFUNC
+#else
+#define MODULE_VOICE
+#endif
 #include "fm.h"
 #include "../env_curve.h"
 
@@ -476,7 +487,7 @@ static float fm_env_value(const fm_envraw_t *r, const fm_envst_t *st,
                     (float)st->lvl * (1.0f / 1024.0f));
 }
 
-static void fm_voice_init(void *state, float sample_rate, uint32_t seed)
+static MODULE_VOICE void fm_voice_init(void *state, float sample_rate, uint32_t seed)
 {
     fm_voice_t *v = state;
 
@@ -487,7 +498,7 @@ static void fm_voice_init(void *state, float sample_rate, uint32_t seed)
     (void)seed;
 }
 
-static void fm_note_on(void *state, const void *track_cache,
+static MODULE_VOICE void fm_note_on(void *state, const void *track_cache,
                        const float *p, int note, float velocity, int16_t cents)
 {
     fm_voice_t *v = state;
@@ -521,7 +532,7 @@ static void fm_note_on(void *state, const void *track_cache,
 
 /* Block-rate pitch: change the note and cents and invalidate note_last so the
  * next prepare re-derives base_hz.  No envelope or phase is touched. */
-static void fm_retune(void *state, int note, int16_t cents)
+static MODULE_VOICE void fm_retune(void *state, int note, int16_t cents)
 {
     fm_voice_t *v = state;
 
@@ -534,7 +545,7 @@ static void fm_retune(void *state, int note, int16_t cents)
     v->c_inc_ok = 0;
 }
 
-static void fm_note_off(void *state, const float *p, int note)
+static MODULE_VOICE void fm_note_off(void *state, const float *p, int note)
 {
     fm_voice_t *v = state;
     float step = (float)ENGINE_BLOCK_FRAMES * v->inv_sr;
@@ -713,7 +724,7 @@ void fm_inc_update(fm_voice_t *v, const float *p, float base)
     }
 }
 
-static void fm_prepare(void *state, uint32_t frames, const float *p)
+static MODULE_VOICE void fm_prepare(void *state, uint32_t frames, const float *p)
 {
     fm_voice_t *v = state;
     const fm_track_cache_t *c = v->xc;
@@ -1044,7 +1055,7 @@ ENGINE_RAMFUNC static void fm_block(void *state, float *restrict out,
     fm_select(state)(state, out, frames, p);
 }
 
-static float fm_level(const void *state)
+static MODULE_VOICE float fm_level(const void *state)
 {
     const fm_voice_t *v = state;
     float best = 0.0f;

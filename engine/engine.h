@@ -228,6 +228,7 @@ typedef struct engine {
     uint16_t max_voices;        /* slot ceiling, not a compile-time pool size */
     uint16_t voice_budget;      /* cycles/sample; 0 = unlimited              */
     uint32_t budget_used;
+    uint32_t steals, rejected;  /* cumulative replacement and admission counts */
     uint16_t active_voices;
     float sample_rate;
     uint32_t seed;
@@ -251,8 +252,12 @@ typedef struct engine {
     void *bus_user;
     engine_block_fn block_hook; /* block-rate MOD evaluation (optional)      */
     void *block_user;
-    uint8_t params_dirty[ENGINE_MAX_TRACKS];
-    uint8_t gain_dirty[ENGINE_MAX_TRACKS];
+    /* One bit per track. Retiring voices keep their original bus until
+     * voice_finish. Modulated parameters stay dirty until cleared. */
+    uint32_t render_tracks;
+    uint32_t params_dirty;
+    uint32_t gain_dirty;
+    uint32_t restore_base;
     engine_track_t tracks[ENGINE_MAX_TRACKS];
     engine_voice_t voices[ENGINE_MAX_VOICES];
 } engine_t;
@@ -278,6 +283,12 @@ enum {
     ENGINE_ID_SAMPLE,         /* 3 */
     ENGINE_ID_COUNT
 };
+/* Saved id 4 belonged to a removed engine. Never recycle it. */
+#define ENGINE_ID_RETIRED 4
+#define ENGINE_ID_PLUGIN 5
+#define ENGINE_ID_MIDI 13
+#define ENGINE_ID_LIMIT 32
+int engine_register(int id, const engine_vtable_t *vt);
 int engine_type_count(void);
 const engine_vtable_t *engine_type(int index);
 const char *engine_type_name(int index);
@@ -328,8 +339,8 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
  * being alive when the voice ends or is recycled for another note.
  *
  * engine_note_on_lane_cents: a normal note-on that returns the new voice's
- * handle (0 when the voice only begins
- * after a steal fade, or when the note-on failed).
+ * handle, including a reserved replacement during a steal fade.
+ * A failed admission returns 0.
  *
  * engine_voice_retarget: keep the voice and move it to `note` + `cents`,
  * slewing the pitch from its current value over glide_ms (0 = immediate).
@@ -355,6 +366,8 @@ int engine_voice_glide_from(engine_t *e, uint32_t handle,
  * note and glide ramp (LANE PITCH automation).  Takes effect at
  * once, keeps any running glide, and is clamped to +-ENGINE_CENTS_MAX. */
 int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents);
+void engine_ratchet_gate(engine_t *e, uint32_t handle);
+void engine_ratchet_reclaim(engine_t *e, uint32_t handle, int track);
 void engine_voice_release(engine_t *e, uint32_t handle);
 
 void engine_note_off(engine_t *e, int track, int note);

@@ -16,17 +16,165 @@ Do not attempt an update if you cannot recover the device.
 | Original Play, K66 or i.MX RT | `PolyendPlay_Moth.ppf` | Moth K66 followed by Moth RT |
 | Play+ | `PlayPlus_Moth.ppf` | Moth Play+ only |
 
-Open a successful [Moth firmware run](https://github.com/gramster/moth/actions/workflows/imx-firmware.yml)
-and download the matching PPF directly from **Artifacts**. Tagged draft
-releases also include both individual PPFs.
+**Download the complete `moth-firmware.zip` for i.MX.** FM and WT require
+the matching SD files from the same build. Extract the archive and verify it
+with `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on
+Linux. REVISION records the source revisions and compiler.
 
-For both files, licenses and checksums, download and extract
-`moth-firmware.zip`. From the folder
-containing SHA256SUMS, run `shasum -a 256 -c SHA256SUMS` on macOS or
-`sha256sum -c SHA256SUMS` on Linux. REVISION identifies the Moth and SDK
-commits and the compiler.
+## Install the engines
 
-For an SD update, put only the matching PPF in the card's Firmware folder.
+1. For an i.MX Play, merge `Play/Moth` into the card's root. For Play+,
+   use `PlayPlus/Moth`. Preserve existing project and sample directories.
+   The card should contain `/Moth/Engines/` directly. K66 uses its built-in
+   engines and ignores these files.
+2. Copy both FM and WT files and the Presets folder. Both FAT32 and exFAT
+   support long names. Short `.MOT` and `.PSY` aliases still work. Keep the
+   matching directory with each PPF when archiving or rolling back firmware.
+3. Optional synths go in `/Moth/Synths/`. Use `ACD.psyn` on either card
+   format. The other recognized names are FAT,
+   DIRT, VAP, WTFM, PERC, CHIP and SINE. Supply your own compatible v1 M7
+   files. The kit includes no Polyend factory plugins.
+4. Select an engine on SOUND. Missing files leave that engine silent.
+   After replacing a file, reboot or deselect it on all tracks before
+   selecting it again. Back up projects before using an older build that
+   does not recognize the new engine IDs.
+
+**Only use trusted plugins.** A synth executes native code with firmware
+privileges. A corrupt or incompatible plugin can crash the device. The
+native FM/WT checksums catch mismatched files but do not authenticate them.
+
+## Editing modulation during playback
+
+Open MOD and tap an empty matrix cell to create a route at +35%. Hold
+the cell and turn the main encoder to change depth by one percentage
+point per detent, from −100% to +100%. The header reads TURN FOR DEPTH
+during the hold. For 20-point steps, press Shift **after** holding the
+cell. Shift first and then tap removes the route. Release the cell to
+scroll destinations again. NEXT opens KNOBS for curve, polarity and mute.
+
+Live mute, scale, step and modulation edits keep the sequencer running.
+Scale and timing edits take effect at the next block the sequencer prepares.
+Notes already playing on other tracks can sustain through a mute.
+
+In STEP, press a trigger to see its values and turn K6 while holding it
+to change its ratchet count. Release to restore the brush or previous
+selection. Shift-tap several existing triggers to edit them together.
+Press the main encoder to clear the selection. An empty pad takes the
+displayed values. See [manual section 7.4](MANUAL.html#74-editing-one-step-step-lock)
+for relative edits, choice controls and hands-free locking.
+
+On ACD, FAT, DIRT, VAP and WTFM, STEP velocity scales the individual
+voice output as well as passing through to the plugin. PERC applies its
+own velocity response. Repeated hits share the instrument's voice pool
+across tracks. At capacity Moth fades a released voice first, then the
+oldest eligible held voice if necessary. PERC has one plugin handle.
+
+On the SOUND start page, hold Shift and turn the main encoder to set
+the current track to 1, 2, 4 or 8 voices. The project saves the limit.
+Older MONO and POLY settings map to 1 and 8 respectively. A track cap
+does not reserve voices. Tracks using the same plugin share its pool.
+The engine also enforces a global 20-voice ceiling and a CPU budget
+that accounts for effects. A ratchet gates its lane between hits with
+a short fade and reclaims that voice on a fast retrigger. The final
+hit keeps its normal release.
+
+On i.MX, System Info shows V (active voices / engine ceiling), STEAL
+(replacements scheduled), REJ (failed audio admissions) and CUT (CPU
+guard cut events, not the number of voices removed). Select a plugin
+track to see track usage / limit, shared POOL capacity and CYC/FRAME.
+The latter is a smoothed measurement of one voice's render and post-
+process calls. It retains the last reading when idle. See
+[playback measurements](PLAYBACK_PERFORMANCE.md) for the benchmark.
+
+## Presets and sound pages
+
+Each synth has its own directory in `/Moth/Presets/`. WT, FM and DRUMS
+each come with 64 individual `.MPR` files under `Factory/`. Keep the
+number prefixes for factory order. No banks are required on i.MX.
+
+Moth reads the stock Play+ `/Patches/<synth>/` folders directly.
+For example, `/Patches/VAP/Bass/Deep.patch` uses `/Moth/Synths/VAP.psyn`.
+You can also keep patches under `/Moth/Presets/VAP/`. Both trees appear
+in the same browser. Saves always go under Moth and leave stock files intact.
+Select VAP on SOUND, turn the encoder on PRESETS, then push to load.
+INIT starts from plugin defaults. Use the page buttons to step through
+PARAMS 1, PARAMS 2 and so on. The first page reserves a knob for VOICES.
+Moth exposes all 84 PERC parameters over seven pages, all 63 WTFM and
+60 VAP parameters over five each. Available pages follow plugin metadata.
+
+The browser lists up to 512 imported files per synth in path order,
+including up to four nested directories. Paths must fit in 159 UTF-8
+bytes. The display shows up to 31 bytes of the relative name. Reboot
+after changing files externally. Patches up to 16 KiB import synth
+parameter values. Moth ignores Polyend macro assignments and sequences
+and rejects patches with sample dependencies. Use the correct folder
+since some Polyend product families reuse numeric instrument IDs.
+
+SAVE on PRESETS writes a Moth snapshot including the synth, filter,
+modulation and insert settings. Imported sounds stay untouched. The
+first save from INIT or an imported sound takes a free user slot. Saving
+on a user slot replaces it. User files live in `User/U01.MPR` through
+`User/U64.MPR` with editable names stored inside. Keep this naming
+pattern for editable slots. Other files are read-only in the browser.
+Projects store the selected values and edits, so moving the source
+preset does not break recall. The synth module is still required.
+
+To migrate existing WT, FM and drum user slots, back up the card and run
+`python3 split_presets.py /path/to/old/card /path/to/new/card` from the
+unpacked kit. This leaves the original banks intact and refuses to replace
+different files. K66 keeps its existing bank format and built-in engines.
+
+## MIDI Out tracks
+
+On i.MX select MIDI OUT on SOUND while stopped, then open its routing
+page. Choose channel 1–16 and USB, DIN or BOTH. Defaults are channel 1
+and BOTH. The project remembers each route. Sequenced notes, live keys
+and MIDI CC automation use it without allocating audio voices or loading
+a plugin. Changing destination releases held notes at the old destination.
+Other tracks keep their existing MIDI mirror settings.
+
+## What loads
+
+Selected tracks share one code image per engine. Their parameter values
+remain independent. A cued project preloads before the switch. Old voices
+retain their code through the end of their fade. A cue fails if its synths
+cannot fit alongside the current set. Empty tracks saved by this branch
+do not request WT. Older saves treat default WT tracks as selected because
+they lack selection flags.
+
+FM and WT keep the existing SOUND pages, envelopes and project IDs. Their
+voice code runs from fixed ITCM addresses and the WT bank lives in OCRAM.
+Only the SD read buffer uses external SDRAM for those two modules. The
+fixed regions stay reserved even after deselection. Drums and Sample stay
+built in. Drums uses flash for its synthesis code and has no comparable
+large table bank to reclaim. The sample pool remains 12 MiB.
+
+The external plugin pool reserves six 256 KiB SDRAM slots. A synth uses
+one slot and up to eight voices shared among tracks. The first 37 controls
+use the engine parameter table and support automation. Up to 64 more
+are editable on SOUND and stored at signed 16-bit precision in the
+project extension. These extra controls have no automation or step locks.
+MOD offers up to 37 direct synth targets independently of SOUND page
+order and automation. ACD (24), FAT (20), DIRT (26), VAP (35), WTFM (34),
+CHIP (22) and SINE (4) expose all named continuous controls. PERC has 37
+curated targets covering all six drum voices, their levels, waveshaping
+and three EQ bands. The list is built into the adapter in psyn.c.
+Saved pins keep their existing IDs for controls 0–36. Higher controls
+use destination IDs starting at 78, after MIX and FX. Older pins for
+excluded switches or blank controls stay dormant. The track still has
+16 simultaneous routes. Polyend macro assignments are not imported.
+
+Moth maps the controls
+from -1 to +1 around the factory default. The adapter buffers 128 frames
+at 44.1 kHz and folds stereo to mono before the Moth mixer. Tracker macro
+layouts, sample slots, external file access and auxiliary sends are
+unsupported. Plugins must fit the 128 KiB file buffer, allocate only
+during setup, and fit their loaded image and allocations in one slot.
+IDs 5–12 identify the eight synths. ID 13 is reserved for MIDI OUT.
+Keep these IDs stable in future projects.
+
+## Update the device
+
 Keep the two original Play streams together. Use the device's bootloader
 update procedure. The K66-only web flasher and Moth in-app writer are
 separate paths. For a standalone K66 build, use `make -C apps/composer image`.
@@ -41,6 +189,35 @@ git submodule update --init --recursive
 sh tools/build_imx_kit.sh
 python3 tests/test_moth_bundle.py
 ```
+
+To exercise the linked M7 engines without hardware, install
+`unicorn==2.1.4` and `pyelftools==0.32` in a Python environment and run
+`python3 tests/test_arm_modules.py`. Optionally set `PSYN_DIR` to a local
+directory containing the six factory files and `PSYN_SDK_DIR` to the
+directory containing CHIP.psyn and SINE.psyn for the extended checks.
+With `PSYN_DIR` set, the test edits STEP while stopped and during playback,
+checks rendered energy at two velocities and counts ratchets at each
+plugin's MIDI entry point. It also verifies eight PCM attacks, seven
+quiet gaps and a final release. The mono lane tests in test_lane_audio
+exercise same-block retriggers and stale note-offs without plugin files. Run `make build/test_shared_voices` and
+`./build/test_shared_voices` to test cross-track slot reuse without plugins.
+With those files available, set `PATCH_ZIP` to a local ZIP with
+`ACD/*.patch`, `FAT/*.patch`, `VAP/*.patch` and `WTFM/*.patch` to
+exercise preset import. No plugin or Polyend patch is bundled.
+Set `MOTH_COUNT_INSTRUCTIONS=1` to count ARM instructions in the
+render and mixer for 512 steady frames with 1, 4 and 8 voices where supported, preset navigation,
+lane scans and modulation. Use the same plugin files for comparisons.
+Compare the stereo PCM hash with the same options and patch set. The
+test mocks the filesystem and engine selection. Instruction counts
+exclude SD latency and do not predict real-time CPU load.
+
+For live input checks, add `--live-input --acid303` to the
+`tools/check_m7_integration.py` invocation for the packaged test card.
+The test project needs a free first-track route and an empty top-left
+matrix cell. The test exercises both pad buses, track selection, mute,
+the held matrix encoder gesture and all 15 panel knob wake counters.
+It checks audio deadlines, late sequencer events, USB clock and audio
+output. Confirm physical response and sustained load on the device.
 
 The output directory is `build/moth-firmware`. Move a previous output
 directory aside before rebuilding. For individual updates, use
@@ -68,7 +245,7 @@ make -C apps/composer m7-package-integration-plus
 ```
 
 GitHub Actions builds on main pushes, manual dispatch and `imx-v*` tags.
-Tags create draft releases for review. Only the two verified Moth packages,
+Tags create draft releases for review. Only the two verified Moth packages, matching engine files,
 checksums, revision information, documentation and notices go into the
 archive. Firmware files stay out of Git.
 

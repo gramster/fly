@@ -1,5 +1,5 @@
 <!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Moth user manual</title><style>:root{color-scheme:light dark}body{margin:0;font:16px/1.6 system-ui,sans-serif}main{max-width:980px;margin:0 auto;padding:24px 16px 80px}img{max-width:100%;height:auto;border:1px solid #8884;border-radius:6px;margin:12px 0 4px}table{border-collapse:collapse;display:block;overflow-x:auto}th,td{border:1px solid #8886;padding:6px 10px;vertical-align:top}code,pre{background:#8882;border-radius:4px}pre{padding:10px;overflow-x:auto}blockquote{border-left:4px solid #58f;margin:12px 0;padding:4px 14px;background:#8881}</style></head><body><main><h1 id="moth-user-manual">Moth user manual</h1>
-<p><strong>Moth</strong> is open-source firmware for the Polyend Play: a 16-track polyphonic synth composer. This manual tells you how to operate it, from the first power-on to arranging a song. Every picture was taken from the Moth PC simulator (the "twin"), which runs the real firmware code, so the screens and pad lights are what you will see on the instrument.</p>
+<p><strong>Moth</strong> is open-source firmware for the Polyend Play: a 16-track polyphonic synth composer. This manual tells you how to operate it, from the first power-on to arranging a song. The pictures come from the Moth PC simulator and PlayEmu running Moth firmware.</p>
 <blockquote>
 <p><strong>Disclaimer.</strong> Moth is an unofficial community project. It is not affiliated with, endorsed by, or supported by Polyend. "Polyend" and "Play" are Polyend's trademarks. Installing third-party firmware is at your own risk.</p>
 </blockquote>
@@ -517,7 +517,7 @@ K11  K12  K13  K14  K15
 </tr>
 </tbody>
 </table>
-<p>Under the board a thin <strong>mini-bar</strong> shows the 16 steps of the page: a taller bar for more notes in a column, a red bar for the playhead, a red dot over a step that carries its own settings, and an underline under the selected step.</p>
+<p>Under the board a thin <strong>mini-bar</strong> shows the 16 steps of the page: a taller bar for more notes in a column, a red bar for the playhead, a red dot over a step that carries its own settings, and an underline under each selected column.</p>
 <h3 id="73-the-pad-grid-placing-steps">7.3 The pad grid: placing steps</h3>
 <p>The pad grid is the <strong>lane grid</strong>: <strong>8 rows = 8 voice lanes</strong>, <strong>16 columns = 16 steps</strong> of the current page. A lane is one voice: stack pads in the same column to make a chord, and use a lane on its own for a glide or a melody line.</p>
 <p><img alt="Steps on three lanes, each lane in its own colour" src="manual/img/step_steps.png" /></p>
@@ -531,7 +531,7 @@ K11  K12  K13  K14  K15
 <tbody>
 <tr>
 <td><strong>Tap</strong> an empty pad</td>
-<td>places a step with the current <em>brush</em> settings (the board values)</td>
+<td>places a step with the displayed values</td>
 </tr>
 <tr>
 <td><strong>Tap</strong> a step</td>
@@ -542,14 +542,14 @@ K11  K12  K13  K14  K15
 <td>paints (or erases, depending on the first pad) every pad you cross</td>
 </tr>
 <tr>
-<td><strong>Hold</strong> a pad for about half a second, then let go, or <strong>Shift + tap</strong></td>
-<td>selects that step for editing (next section)</td>
+<td><strong>Hold</strong> a trigger and turn a knob, or <strong>Shift + tap</strong></td>
+<td>edits while held, or toggles a persistent selection (section 7.4)</td>
 </tr>
 </tbody>
 </table>
 <p>The playhead column lights while the transport runs.</p>
 <p><img alt="The playhead running along the pattern" src="manual/img/step_playing.png" /></p>
-<p><strong>Lane colours.</strong> Every lane has its own colour, in both views: lane 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 violet, 8 pink. On a sample track a step shows the colour of its sample slot instead. A step with its own values (step lock) is at full brightness, a plain step a little dimmer. The selected step and a note under the playhead light white.</p>
+<p><strong>Lane colours.</strong> Every lane has its own colour, in both views: lane 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 violet, 8 pink. On a sample track a step shows the colour of its sample slot instead. A step with its own values (step lock) is at full brightness, a plain step a little dimmer. Selected triggers and notes under the playhead light white.</p>
 <h3 id="731-the-piano-view">7.3.1 The PIANO view</h3>
 <p><strong>Shift + VIEW</strong> switches the pad grid between the lane grid and a <strong>piano roll</strong>.</p>
 <p><img alt="The PIANO view: rows are notes, the dim row is the root (C)" src="manual/img/step_piano_empty.png" />
@@ -557,7 +557,7 @@ K11  K12  K13  K14  K15
 <p>In the PIANO view the <strong>8 rows are 8 notes of the project scale</strong>, highest at the top; the 16 columns are still the steps of the page. Rows holding the scale's root note are lit dimly so you can find your place. The screen header shows <code>PIANO</code> and the note range (for example <code>PIANO A3-E4</code>: a new project's scale is chromatic, so the rows are semitones; set a scale on the SYSTEM page and the rows follow it). <strong>Shift + A</strong> and <strong>Shift + B</strong> scroll the roll up and down by one row (one scale note); hold them to keep scrolling, anywhere from C1 to C6. When you open the PIANO view, or the notes on the page change (a generator refills it, you move to another page) and none of them is on the rows, the roll moves so the lowest note is on the bottom row. A grey tick above a mini-bar column means that step has notes above or below the rows you can see.</p>
 <p><img alt="Chords placed in the PIANO view; each lane keeps its colour" src="manual/img/step_piano.png" /></p>
 <p><img alt="Shift + A: the roll scrolled up one row; the toast shows the new range" src="manual/img/step_piano_scroll.png" /></p>
-<p>The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold or Shift + tap to select). Each tap names the note it placed or removed in a toast (for example <strong>C#4 / ADDED S01</strong>), and the brush's NOTE dial follows the last note you placed.</p>
+<p>The gestures are the same as on the lane grid (tap to place or remove, drag along a row, hold and turn to edit, Shift + tap to toggle selection). Each tap names the note it placed or removed in a toast (for example <strong>C#4 / ADDED S01</strong>), and the brush's NOTE dial follows the last note you placed.</p>
 <p><img alt="A tap in the PIANO view: the toast names the note and step" src="manual/img/step_piano_add.png" /></p>
 <p>Under the hood a note still goes into one of the 8 lanes: the firmware picks a free lane at that step, preferring the lane whose previous note is closest in pitch, so melody lines stay in one lane (and one colour). When all 8 lanes are used at a step the screen shows <strong>STEP FULL / 8 LANES USED</strong>. Switching back to LANES shows exactly the same steps.</p>
 <p><img alt="The same steps back in the lane grid" src="manual/img/step_piano_lanes.png" /></p>
@@ -579,13 +579,25 @@ K11  K12  K13  K14  K15
 <li>A quick tap of two pads on the same row (shorter than half a second) still erases both, and a third pad on that row turns the gesture into a drag, as before.</li>
 </ul>
 <p>The new note still starts its own envelope; the link only changes where its pitch starts.</p>
-<h3 id="74-editing-one-step-step-lock">7.4 Editing one step (Step Lock)</h3>
-<p>Select a step with a hold or Shift + tap. The header changes to <code>LOCK V2 S07</code> (lane 2, step 7) and the tiles now edit <strong>only that step</strong>. This is <em>step lock</em>. Steps that carry their own values show a red dot in the mini-bar.</p>
+<h3 id="74-editing-one-step-step-lock">7.4 Editing one or more steps (Step Lock)</h3>
+<p><strong>Hold and turn.</strong> Press an existing trigger. Its values appear immediately with HOLD and the lane and step numbers. While the pad is down, turn K6 (RATCHET) or another step knob. Release to return to the previous selection or brush. Even a quick turn prevents tap-to-erase.</p>
+
+<p><img alt="Holding lane 7, step 1 shows its current settings" src="manual/img/step_held.png" /></p>
+
+<p><strong>Hands-free editing.</strong> Hold a trigger for about half a second without turning a knob, then release. LOCK V2 S07 means lane 2, step 7 stays selected. Press the main encoder to clear the selection. A plain quick tap still erases a trigger.</p>
+
+<p><strong>Edit several triggers.</strong> Hold Shift and tap each existing trigger you want to include. Tap a member again with Shift to remove it. Release Shift before turning the knobs. Selected pads light white. LOCK x3 means three triggers are selected. The board shows the most recently selected member still in the group.</p>
+
+<p><img alt="Two selected triggers with velocity edited and both columns underlined" src="manual/img/step_edited.png" /></p>
+
+<p>Note, velocity and other continuous controls move each trigger from its own starting value, within its range. RATCHET, RATCH RATE, ACTION and the sample slot set the same choice on every member. ZOOM, STEPS, SCALE and PLAYHEAD still affect the track. To adjust just one member, hold it and turn a knob. Releasing restores the group. Use Shift for selection so the two-pad glide gesture stays available.</p>
+
+<p><strong>Place a new trigger.</strong> Tap an empty pad to use the displayed step values. With a group selected, the new trigger takes the focused member’s values and stays outside the group. PIANO takes pitch from the row. Glide links and selection are never copied. Red dots in the mini-bar mark steps with individual settings.</p>
 <p><img alt="A step selected: LOCK V2 S07" src="manual/img/step_lock.png" /></p>
 <p>Turn a knob: the popup at the top of the screen shows the new value.</p>
 <p><img alt="NOTE of the locked step raised to F#4; the popup shows the value" src="manual/img/step_lock_note.png" /></p>
 <p><img alt="VELOCITY of the same step lowered to 40" src="manual/img/step_lock_vel.png" /></p>
-<p>With no step selected the header says <code>BRUSH</code>: the board then sets the defaults for steps you place afterwards. Selection is dropped when it scrolls off the pads or you change track.</p>
+<p>With no selection, BRUSH sets the defaults for future triggers. Changing tracks or scrolling a selected step off the grid clears the selection.</p>
 <h3 id="75-zoom-length-and-pages">7.5 Zoom, length and pages</h3>
 <p>Set <strong>STEPS</strong> (K10) above 16 and the pattern no longer fits on the 16 pad columns. <strong>NEXT</strong> and <strong>PREV</strong> then scroll the pads <strong>one step</strong> at a time, and the header shows which steps are on the pads, for example <code>S04-19/32</code> (steps 4 to 19 of 32). Hold NEXT or PREV to keep scrolling; it speeds up after a second and a half and stops at the first and last step. Any two notes up to 16 steps apart can be on the pads together, which is what linking needs (<a href="#732-linking-notes-for-a-glide">section 7.3.2</a>).</p>
 <p>With a generator engaged the board still pages 16 steps at a time.</p>
@@ -2673,7 +2685,7 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <tbody>
 <tr>
 <td>STEP</td>
-<td>8 lanes x 16 steps; tap = step on/off, hold = select the step; on a generator: tap = lock</td>
+<td>8 lanes x 16 steps; tap = step on/off, hold + turn = edit, Shift + tap = toggle selection; on a generator: tap = lock</td>
 </tr>
 <tr>
 <td>SOUND</td>

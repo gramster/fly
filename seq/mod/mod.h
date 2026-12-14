@@ -77,7 +77,19 @@ const char *mod_src_name(int src);      /* "L1" ... "RAND", "none"          */
 #define MOD_DEST_FLT_CUTOFF (MOD_DEST_FX_BASE + 4u)
 #define MOD_DEST_FLT_RESO   (MOD_DEST_FX_BASE + 5u)
 
-#define MOD_DEST_COUNT      (MOD_DEST_FX_BASE + 6u)  /* evaluation array */
+/* Saved engine IDs below 37 and the mix/FX ranges retain their meanings. */
+#define MOD_DEST_EXT_BASE   (MOD_DEST_FX_BASE + 6u)
+#ifdef MOTH_MODULES
+#include "engine/modules.h"
+#define MOD_DEST_COUNT      (MOD_DEST_EXT_BASE + MODULE_EXTRA_COUNT)
+static inline unsigned mod_plugin_dest(unsigned id)
+{
+    return id < ENGINE_MAX_PARAMS ? id : MOD_DEST_EXT_BASE + id - ENGINE_MAX_PARAMS;
+}
+#else
+#define MOD_DEST_COUNT      MOD_DEST_EXT_BASE
+#endif
+_Static_assert(MOD_DEST_COUNT <= 255, "destination fits saved pin");
 #define MOD_DEST_NONE       0xFFu
 #define MOD_DEST_MIX_COUNT  4
 #define MOD_DEST_FX_COUNT   6
@@ -358,6 +370,7 @@ typedef enum {
                             * value float                                 */
     MOD_CMD_RAND,          /* scope = track; a = mod_rand_param_t; b int;
                             * value float                                 */
+    MOD_CMD_PIN_NUDGE,     /* a = src, b = dest id, value = depth delta */
     MOD_CMD_COUNT
 } mod_cmd_kind_t;
 

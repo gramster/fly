@@ -1093,7 +1093,7 @@ static void test_mod_knobs_join(void)
     ui_mod_button(&mc, UI_BTN_PAGE_DOWN, true);
     CHECK(ui_mod_page() == UI_MOD_PAGE_KNOBS, "join: MOD KNOBS open");
     mod_view_read(0, &v);
-    slots = (int)v.vm.npins[0];
+    slots = (int)v.npins;
     CHECK(mod_pins_copy(0, pins) == 0, "join: pins readable");
     depth = (int)pins[0].depth;
 
@@ -1102,7 +1102,7 @@ static void test_mod_knobs_join(void)
     CHECK(changed == 1 && undo == UI_RAND_UNDO_TRACK,
           "join: MOD KNOBS randomize walks the real board");
     mod_view_read(0, &v);
-    CHECK((int)v.vm.npins[0] == slots, "join: KNOBS randomize adds no pin");
+    CHECK((int)v.npins == slots, "join: KNOBS randomize adds no pin");
     CHECK(mod_pins_copy(0, pins) == 0, "join: pins readable after randomize");
     CHECK(pins[0].src == MOD_SRC_L1 && pins[0].dest == MOD_DEST_MIX_BASE,
           "join: the focused pin keeps source and destination");
@@ -1116,7 +1116,7 @@ static void test_mod_knobs_join(void)
                                  &ops, &undo);
     CHECK(changed == 1, "join: MOD KNOBS mutate edits");
     mod_view_read(0, &v);
-    CHECK((int)v.vm.npins[0] == slots, "join: KNOBS mutate adds no pin");
+    CHECK((int)v.npins == slots, "join: KNOBS mutate adds no pin");
     CHECK(mod_pins_copy(0, pins) == 0, "join: pins readable after mutate");
     CHECK(abs((int)pins[0].depth - depth) <= 40,
           "join: mutate stays inside 20 % of the depth range");
@@ -1128,7 +1128,7 @@ static void test_mod_knobs_join(void)
                                  8103u, &ops, &undo);
     CHECK(changed == 1, "join: MATRIX randomize edits existing pins");
     mod_view_read(0, &v);
-    CHECK((int)v.vm.npins[0] == slots, "join: MATRIX randomize adds no pin");
+    CHECK((int)v.npins == slots, "join: MATRIX randomize adds no pin");
 
     /* One FILL restores the KNOBS edit: the TRACK snapshot carries pins. */
     CHECK(composer_undo_count() > 0, "join: a MOD edit is undoable");

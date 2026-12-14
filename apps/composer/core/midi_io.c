@@ -7,10 +7,30 @@
 #define RING 256u   /* power of two */
 
 typedef struct {
-    uint8_t track, note, vel, flags;
+    uint8_t track, note, vel, flags, route;
 } mio_ev_t;
 
+static _Atomic uint8_t override[MIDI_IO_TRACKS];
 static midi_io_settings_t g_set;
+
+/* Snapshot both destination fields with each event, including note-offs
+ * for held keys. Port uses bits 5..6, channel uses bits 0..4. */
+static uint8_t destination(int t)
+{
+    uint8_t route = atomic_load_explicit(&override[t], memory_order_relaxed);
+    if (route) return route;
+    return (g_set.out_ch[t] & 31u) | ((g_set.out_port[t] & 3u) << 5);
+}
+
+void midi_io_audio_route(int track, int channel, int port)
+{
+    if ((unsigned)track >= MIDI_IO_TRACKS) return;
+    uint8_t next = channel >= 1 && channel <= 16 && port >= 1 && port <= 3
+                 ? channel | (port << 5) : 0;
+    if (atomic_load_explicit(&override[track], memory_order_relaxed) == next) return;
+    midi_io_audio_note(&(seq_event_t){.track = track, .flags = SEQ_EVF_ALL_OFF});
+    override[track] = next;
+}
 static midi_io_send_fn g_send;
 
 /* audio -> control note ring (SPSC) */
@@ -22,7 +42,7 @@ static _Atomic uint32_t g_dropped;
 /* audio -> control CC ring (SPSC) */
 #define CC_RING 64u
 typedef struct {
-    uint8_t track, cc, value, pad;
+    uint8_t track, cc, value, route;
 } mio_cc_t;
 static mio_cc_t g_cc[CC_RING] __attribute__((section(".sdram_bss"), aligned(8)));
 static _Atomic uint32_t g_cc_head;
@@ -34,7 +54,7 @@ static _Atomic uint32_t g_cc_dropped;
 static uint32_t g_sounding[MIDI_IO_TRACKS][4] __attribute__((section(".sdram_bss"), aligned(8)));
 /* channel each sounding note was sent on, so an out-channel change mid-note
  * still releases the right note */
-static uint8_t g_sent_ch[MIDI_IO_TRACKS][128] __attribute__((section(".sdram_bss"), aligned(8)));
+static uint8_t g_sent_route[MIDI_IO_TRACKS][128] __attribute__((section(".sdram_bss"), aligned(8)));
 
 /* clock out */
 static int g_was_playing;
@@ -99,7 +119,8 @@ void midi_io_init(midi_io_send_fn send)
     atomic_store(&g_cc_tail, 0u);
     atomic_store(&g_cc_dropped, 0u);
     memset(g_sounding, 0, sizeof g_sounding);
-    memset(g_sent_ch, 0, sizeof g_sent_ch);
+    for (int t = 0; t < MIDI_IO_TRACKS; ++t) atomic_store(&override[t], 0);
+    memset(g_sent_route, 0, sizeof g_sent_route);
     g_was_playing = 0;
     g_clk_next = 0;
     g_in_running = g_in_locked = 0;
@@ -124,7 +145,7 @@ void midi_io_audio_note(const seq_event_t *ev)
     /* A note-off must still go out after its channel was switched off, so
      * offs are queued whenever the note may be sounding; the control side
      * filters them. */
-    if (g_set.out_ch[ev->track] == 0u && (ev->flags & SEQ_EVF_ON)) return;
+    if (!(destination(ev->track) & 31u) && (ev->flags & SEQ_EVF_ON)) return;
     h = atomic_load_explicit(&g_head, memory_order_relaxed);
     t = atomic_load_explicit(&g_tail, memory_order_acquire);
     if (h - t >= RING) {
@@ -132,27 +153,28 @@ void midi_io_audio_note(const seq_event_t *ev)
         return;
     }
     g_ring[h & (RING - 1u)] = (mio_ev_t){ ev->track, (uint8_t)(ev->note & 127u),
-                                          ev->velocity, ev->flags };
+                                          ev->velocity, ev->flags, destination(ev->track) };
     atomic_store_explicit(&g_head, h + 1u, memory_order_release);
 }
 
 /* -------------------------------------------------------- control side --- */
-static void note_send(int track, int note, int vel, int on, int ch)
+static void note_send(int note, int vel, int on, int route)
 {
+    int ch = route & 31;
     midi_msg_t m;
     memset(&m, 0, sizeof m);
     m.type = on ? MIDI_MSG_NOTE_ON : MIDI_MSG_NOTE_OFF;
     m.channel = (uint8_t)(ch - 1);
     m.data1 = (uint8_t)note;
     m.data2 = (uint8_t)(on ? (vel < 1 ? 1 : vel > 127 ? 127 : vel) : 0);
-    send_port_mask(g_set.out_port[track], &m);
+    send_port_mask(route >> 5, &m);
 }
 
 static void track_all_off(int track)
 {
     for (int n = 0; n < 128; n++) {
         if (g_sounding[track][n >> 5] & (1u << (n & 31))) {
-            note_send(track, n, 0, 0, g_sent_ch[track][n]);
+            note_send(n, 0, 0, g_sent_route[track][n]);
         }
     }
     memset(g_sounding[track], 0, sizeof g_sounding[track]);
@@ -171,17 +193,17 @@ static void drain_notes(void)
         if (e.flags & SEQ_EVF_ALL_OFF) {
             track_all_off(tr);
         } else if (e.flags & SEQ_EVF_ON) {
-            int ch = g_set.out_ch[tr];
+            int ch = e.route & 31;
             if (ch >= 1 && ch <= 16) {
                 if (g_sounding[tr][n >> 5] & bit)          /* retrigger */
-                    note_send(tr, n, 0, 0, g_sent_ch[tr][n]);
-                note_send(tr, n, e.vel, 1, ch);
+                    note_send(n, 0, 0, g_sent_route[tr][n]);
+                note_send(n, e.vel, 1, e.route);
                 g_sounding[tr][n >> 5] |= bit;
-                g_sent_ch[tr][n] = (uint8_t)ch;
+                g_sent_route[tr][n] = e.route;
             }
         } else if (e.flags & SEQ_EVF_OFF) {
             if (g_sounding[tr][n >> 5] & bit) {
-                note_send(tr, n, 0, 0, g_sent_ch[tr][n]);
+                note_send(n, 0, 0, g_sent_route[tr][n]);
                 g_sounding[tr][n >> 5] &= ~bit;
             }
         }
@@ -195,7 +217,7 @@ void midi_io_send_cc(int track, int cc, int value)
     uint32_t h, t;
 
     if (track < 0 || track >= MIDI_IO_TRACKS) return;
-    if (g_set.out_ch[track] == 0u) return;
+    if (!(destination(track) & 31u)) return;
     if (cc < 0) cc = 0;
     if (cc > 127) cc = 127;
     if (value < 0) value = 0;
@@ -213,6 +235,7 @@ void midi_io_send_cc(int track, int cc, int value)
             g_cc[h & (CC_RING - 1u)].track = (uint8_t)track;
             g_cc[h & (CC_RING - 1u)].cc = (uint8_t)cc;
             g_cc[h & (CC_RING - 1u)].value = (uint8_t)value;
+            g_cc[h & (CC_RING - 1u)].route = override[track];
             atomic_store_explicit(&g_cc_head, h + 1u, memory_order_release);
         }
         if (!(primask & 1u)) __asm volatile ("cpsie i" ::: "memory");
@@ -227,6 +250,7 @@ void midi_io_send_cc(int track, int cc, int value)
     g_cc[h & (CC_RING - 1u)].track = (uint8_t)track;
     g_cc[h & (CC_RING - 1u)].cc = (uint8_t)cc;
     g_cc[h & (CC_RING - 1u)].value = (uint8_t)value;
+    g_cc[h & (CC_RING - 1u)].route = override[track];
     atomic_store_explicit(&g_cc_head, h + 1u, memory_order_release);
 #endif
 }
@@ -243,7 +267,8 @@ static void drain_ccs(void)
 
     while (t != h) {
         mio_cc_t e = g_cc[t & (CC_RING - 1u)];
-        int ch = g_set.out_ch[e.track];
+        if (!e.route) e.route = destination(e.track);
+        int ch = e.route & 31;
 
         if (ch >= 1 && ch <= 16) {
             midi_msg_t m;
@@ -253,7 +278,7 @@ static void drain_ccs(void)
             m.channel = (uint8_t)(ch - 1);
             m.data1 = e.cc;
             m.data2 = e.value;
-            send_port_mask(g_set.out_port[e.track], &m);
+            send_port_mask(e.route >> 5, &m);
         }
         t++;
     }

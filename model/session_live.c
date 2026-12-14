@@ -186,7 +186,7 @@ void ses_attach_project(ses_t *s, proj_project_t *p)
                   ? 1u : 0u;
     if (!l->attached) return;
     init_bank(s);
-    seq_lane_set_source(live_source, s);
+    seq_lane_set_paged_source(live_source, s);
     ses_live_sync(s);
 }
 

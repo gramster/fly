@@ -109,11 +109,23 @@ enum {
 #define PIN_ATTACK   12
 #define PIN_RELEASE  13
 
+#ifdef MOTH_MODULES
+#include "apps/composer/plugins/psyn.h"
+#include "model/poly_patch.h"
+#define SND_MAX_BANKS 9
+_Static_assert((SND_MAX_BANKS - 1) * 13 - 1 >= POLY_PARAMS, "plugin page capacity");
+_Static_assert((POLY_PARAMS - ENGINE_MAX_PARAMS) * sizeof(int16_t) == PROJ_ENV_BYTES,
+               "plugin extension size");
+#else
 #define SND_MAX_BANKS 6
+#endif
 
 typedef struct {
     uint8_t ready;
     uint8_t banks;
+#ifdef MOTH_MODULES
+    uint8_t controls;
+#endif
     uint8_t sec[SND_MAX_BANKS];
     int8_t cell[SND_MAX_BANKS][15];
 } sound_board_t;

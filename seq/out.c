@@ -39,7 +39,8 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
      * a per-step sample slot) starts a new voice. */
     /* A glide link from another lane is a new attack that slides from the
      * linked note, so it never takes over this lane's own voice. */
-    if (ev->lane_sample == 0u && ev->lane_glide_from == 0u &&
+    if (!(ev->flags & SEQ_EVF_RATCHET) &&
+        ev->lane_sample == 0u && ev->lane_glide_from == 0u &&
         (ev->flags & (SEQ_EVF_SLIDE | SEQ_EVF_TIE)) && ls->active &&
         engine_voice_alive(o->engine, ls->handle)) {
         if (engine_voice_retarget(o->engine, ls->handle, ev->note,
@@ -61,17 +62,13 @@ static void lane_note_on(seq_out_t *o, const seq_event_t *ev)
     if (ls->active) {
         engine_voice_release(o->engine, ls->handle);
         ls->active = 0;
-        ls->handle = ENGINE_VOICE_NONE;
-    } else if (ls->pending) {
-        engine_note_off(o->engine, ev->track, ls->last_note);
     }
+    if (ev->flags & SEQ_EVF_RATCHET)
+        engine_ratchet_reclaim(o->engine, ls->handle, ev->track);
     ls->handle = engine_note_on_lane_locked_cents(
         o->engine, ev->track, ev->note, vel, (int16_t)cents,
         n > 0 ? vl : NULL, n, ls->bend);
     ls->active = ls->handle != ENGINE_VOICE_NONE;
-    /* A note that has to steal a voice starts after the fade and has no handle
-     * yet: remember it so its OFF still reaches it by note number (P5). */
-    ls->pending = ls->active ? 0u : 1u;
     if (ev->lane_sample == 0u && (ev->flags & SEQ_EVF_SLIDE) &&
         glide_ms > 0 && ev->lane_glide_from != 0u &&
         ls->handle != ENGINE_VOICE_NONE) {
@@ -124,11 +121,14 @@ static void lane_release(seq_out_t *o, const seq_event_t *ev)
 
     if (ev->lane == 0u || ev->lane > SEQ_LANE_COUNT) return;
     ls = &st->lane[ev->track & 15u][ev->lane - 1];
-    if (ls->active) engine_voice_release(o->engine, ls->handle);
-    else if (ls->pending) engine_note_off(o->engine, ev->track, ls->last_note);
+    if (ls->active) {
+        engine_voice_release(o->engine, ls->handle);
+        if (ev->flags & SEQ_EVF_RATCHET)
+            engine_ratchet_gate(o->engine, ls->handle);
+    }
+    /* Keep the generation for a ratchet reclaim. Ordinary OFF events
+     * cannot release it twice because active is clear. */
     ls->active = 0;
-    ls->pending = 0;
-    ls->handle = ENGINE_VOICE_NONE;
 }
 
 static void seq_emit_engine(void *user, const seq_event_t *ev)
@@ -152,7 +152,6 @@ static void seq_emit_engine(void *user, const seq_event_t *ev)
                 seq_out_lane_t *ls = &st->lane[ev->track & 15u][i];
 
                 ls->active = 0;
-                ls->pending = 0;
                 ls->has_last = 0;
                 ls->handle = ENGINE_VOICE_NONE;
             }

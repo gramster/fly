@@ -1,18 +1,8 @@
 #ifndef MODEL_PRESET_LIB_H
 #define MODEL_PRESET_LIB_H
 
-/* Global SD-backed preset library for synth engines (WAVETABLE, FM, DRUM).
- *
- * 128 slots per engine (slots 0..63 = Factory, 64..127 = User), cached in
- * SDRAM_APP on the board so live browsing/auditioning never hits SD I/O.
- * Persisted as three packed bank files on SD:
- *   PRESETS/WT.BNK
- *   PRESETS/FM.BNK
- *   PRESETS/DRUM.BNK
- *
- * Plain C11, no libplay dependency; host tests supply a fake FS vtable.
- */
-
+/* i.MX indexes individual files. K66 and the legacy conversion tools
+ * retain the original fixed bank layout. All filesystem calls are foreground. */
 #include <stdint.h>
 #include <stddef.h>
 
@@ -22,8 +12,13 @@
 #include "seq/mod/mod.h"
 #include "model/project.h"
 
+#ifdef MOTH_MODULES
+#define PRESET_LIB_ENGINES ENGINE_ID_MIDI
+#define PRESET_LIB_FACTORY 512
+#else
 #define PRESET_LIB_ENGINES    3
 #define PRESET_LIB_FACTORY    64
+#endif
 #define PRESET_LIB_USER       64
 #define PRESET_LIB_SLOTS      (PRESET_LIB_FACTORY + PRESET_LIB_USER)
 #define PRESET_LIB_NAME_MAX   16
@@ -63,7 +58,17 @@ typedef struct {
                      uint32_t *got);
     int (*write_file)(void *user, const char *path, const void *buf,
                       uint32_t len);
+#ifdef MOTH_MODULES
+    int (*walk)(const char *root, void (*visit)(const char *path));
+    int (*remove)(const char *path);
+#endif
 } preset_lib_fs_t;
+
+#ifdef MOTH_MODULES
+/* File-backed banks pack all factory entries before the user slots. */
+int preset_lib_factory_count(int bank);
+const char *preset_lib_label(int bank, int slot);
+#endif
 
 void preset_lib_set_fs(const preset_lib_fs_t *fs);
 void preset_lib_reset(void);

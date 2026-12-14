@@ -518,13 +518,16 @@ UI_SIZE void u1_nav_adjust(int detents, int is_push, int is_reset)
         if (s_enc_down) s_enc_turned = 1;
         u4_sync_ui_ctx(0);
         g_ui_ctx.fine = (s_enc_down || s_enc_fine_latch) ? 1 : 0;
+        if (g_shift && g_u1.mode == UI_MODE_SOUND && g_ui_ctx.page == 0)
+            g_u1_shift_map_block = 1;
         mops.encoder(&g_ui_ctx, detents);
         g_ui_ctx.fine = 0;
         u4_after_mops();
         /* The MOD board's values live on the dial tiles and in the top
          * popup; arm the same takeover a printed knob would so the encoder
          * shows the edited cell, its real unit and its label. */
-        if (u4_active_overlay() == U4_OV_MOD && g_ui_ctx.hl >= 0 &&
+        if (u4_active_overlay() == U4_OV_MOD && ui_mod_page() == UI_MOD_PAGE_KNOBS &&
+            g_ui_ctx.hl >= 0 &&
             g_ui_ctx.hl < 15)
             u1_encoder_takeover(g_ui_ctx.hl);
         /* FX PARAMS (page 2 = level 2): the encoder edits the highlighted
@@ -778,6 +781,7 @@ UI_SIZE void select_track(int track)
 {
     if (track < 0 || track > 15) return;
     u1_release_all_held_pads();
+    step_lane_clear_selection(g_track);
     memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
     u1_choice_close();
     g_track = track;
@@ -1128,6 +1132,11 @@ UI_SIZE void pad_event(const hal_event *ev)
     if (composer_side_slot(col, row, &side_slot) == 0) {
         if (!down) return;
         u1_release_all_held_pads();
+        if (g_u1.mode == UI_MODE_STEP) {
+            step_lane_end_preview(g_track);
+            memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);
+            memset(s_pad_step, 0, sizeof s_pad_step);
+        }
         u1_choice_close();
         g_u1_hl_knob = -1;
         g_bt_takeover.active = false;
@@ -1232,11 +1241,8 @@ UI_SIZE void pad_event(const hal_event *ev)
     }
 
     if (g_u1.mode == UI_MODE_STEP) {
-        /* The pads are the lane grid and nothing else.  A tap places a step
-         * with the brush defaults (or erases it); a hold selects the step for
-         * the knobs (Step Lock); Shift+tap selects at once; a drag paints
-         * across the same lane.  There is no pitch grid, no audition note and
-         * no hold-column velocity view.
+        /* STEP previews a pressed note immediately. A turn claims it for
+         * editing, Shift+tap toggles group members, a drag paints.
          *
          * With a generator engaged the tap means USER_LOCK instead: the cell
          * is protected from every generation pass, and the pad lights
@@ -1264,6 +1270,8 @@ UI_SIZE void pad_event(const hal_event *ev)
             return;
         }
         g_u1.held_main_pads[row][col] = (uint8_t)(down ? 1 : 0);
+        if (down && g_shift) g_shift_used = 1;
+        g_bt_takeover.active = false;
         /* A release belongs to the step its press landed on, even when
          * NEXT/PREV scrolled the pads in between. */
         if (down) {
@@ -1947,6 +1955,7 @@ UI_SIZE void button_event(const hal_event *ev)
 
         if (!down) return;
         g_shift_used = 1;
+        step_lane_end_preview(g_track);
         v = step_lane_toggle_view(g_track,
                                   composer_is_drum_track(track_type()));
         memset(&g_u2_step_gesture, 0, sizeof g_u2_step_gesture);

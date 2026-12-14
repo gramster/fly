@@ -1084,7 +1084,8 @@ static void test_stolen_bend(void)
     CHECK(h != ENGINE_VOICE_NONE && e.voices[h & 0xFFFFu].bend == 700,
           "a lane note starts with its bend");
     h = engine_note_on_lane_locked_cents(&e, 0, 64, 0.8f, 0, NULL, 0, 700);
-    CHECK(h == ENGINE_VOICE_NONE, "polyphony 1: the second note steals");
+    CHECK(h != ENGINE_VOICE_NONE && e.voices[h & 0xFFFFu].pending,
+          "polyphony 1: the second note reserves a handle during the steal");
     for (b = 0; b < 40; b++) engine_render(&e, l, r, ENGINE_BLOCK_FRAMES);
     for (i = 0; i < 16; i++) {
         const engine_voice_t *v = &e.voices[i];

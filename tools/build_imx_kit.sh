@@ -7,14 +7,28 @@ mkdir "$out"
 make -j4 -C apps/composer IMAGE_NAME=moth m7-package-rt m7-package-plus
 app=apps/composer/build
 cp "$app/lp_m7_rt_bundle/PolyendPlay_Moth.ppf" "$app/lp_m7_plus/PlayPlus_Moth.ppf" "$out/"
+mkdir -p "$out/Play" "$out/PlayPlus"
+cp -R "$app/lp_m7_rt_bundle/Moth" "$out/Play/"
+cp -R "$app/lp_m7_plus/Moth" "$out/PlayPlus/"
+for board in Play PlayPlus; do
+    python3 tools/split_presets.py --factory presets/banks "$out/$board"
+    test "$(find "$out/$board/Moth/Presets" -name '*.MPR' | wc -l)" -eq 192
+    for synth in WT FM DRUMS ACD FAT DIRT VAP WTFM PERC CHIP SINE; do
+        mkdir -p "$out/$board/Moth/Presets/$synth/User"
+    done
+done
+cp tools/split_presets.py "$out/"
 python3 tools/check_moth_bundle.py "$app" "$out"
 mkdir -p "$out/sdk" "$out/licenses"
 cp sdk/LICENSE sdk/THIRD_PARTY.md "$out/sdk/"
-cp licenses/OFL.txt ui/puff.h "$out/licenses/"
+cp licenses/TrackerCE.txt licenses/OFL.txt ui/puff.h "$out/licenses/"
 head -19 sdk/libplay/vendor/fatfs/ff.c > "$out/licenses/FatFs.txt"
 cp LICENSE THIRD_PARTY.md "$out/"
 cp docs/IMX_RELEASE.md "$out/README.md"
 git rev-parse HEAD > "$out/REVISION"
+if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+    echo "Local working tree changes included" >> "$out/REVISION"
+fi
 git -C sdk rev-parse HEAD >> "$out/REVISION"
 "${CROSS:-arm-none-eabi-}gcc" --version >> "$out/REVISION"
 (cd "$out" && python3 - <<'PY'

@@ -170,10 +170,20 @@ typedef struct proj_track_s {
     /* The Sample engine's file and pool slot, saved with the track. */
     char sample_name[PROJ_SAMPLE_NAME];
     uint8_t sample_slot;
-    uint8_t voice_mode;     /* 0 poly, 1 mono (SOUND VOICES) */
+    uint8_t voice_mode;     /* P2TR: legacy 0 = 8, otherwise 1, 2 or 4 */
     uint8_t pad_sample[2];
     proj_pattern_t pattern[PROJ_PATTERNS];
 } proj_track_t;
+
+static inline int proj_voice_limit(int mode)
+{
+    return mode == 1 || mode == 2 || mode == 4 ? mode : 8;
+}
+
+static inline int proj_voice_index(int mode)
+{
+    return mode == 1 ? 0 : mode == 2 ? 1 : mode == 4 ? 2 : 3;
+}
 
 /* FILTER page values, exactly as the page shows them (the ranges are in
  * engine/dsp_filter.h).  Saved in the P2FL chunk, one record per track. */

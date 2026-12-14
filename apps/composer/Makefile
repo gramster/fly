@@ -56,7 +56,7 @@ APP_CFLAGS += $(if $(filter 1,$(UI_BT_FONTS)),-DUI_BT_BOARD_FONTS=1,)
 APP_CFLAGS += $(if $(filter 1,$(UI_FONT_COMPRESSED)),-DUI_FONT_COMPRESSED=1,)
 APP_CFLAGS += $(if $(filter 1,$(PLAY)),-DPLAY=1,)
 ifneq ($(filter -DLIBPLAY_BOARD_RT -DLIBPLAY_BOARD_PLUS,$(EXTRA_CFLAGS)),)
-APP_CFLAGS += -DWT_TABLES_OCRAM=1
+APP_CFLAGS += -DWT_TABLES_OCRAM=1 -DMOTH_MODULES=1
 endif
 APP_CFLAGS += $(if $(filter 1,$(COVERAGE)),-DUI_FONT_COVERAGE=1,)
 
@@ -111,6 +111,9 @@ VPATH := . $(ROOT) $(ROOT)/engine $(ROOT)/engine/engines $(ROOT)/seq \
          $(ROOT)/model $(ROOT)/rt $(ROOT)/host $(ROOT)/fx \
          $(ROOT)/ui $(ROOT)/ui/bt $(addprefix $(ROOT)/apps/composer/,$(COMPOSER_DIRS))
 
+ifeq ($(LP_IMX_FATFS),1)
+APP_SRC += $(ROOT)/apps/composer/core/app_modules.c $(ROOT)/apps/composer/plugins/psyn.c $(ROOT)/model/poly_patch.c $(ROOT)/model/preset_files.c
+endif
 APP_OBJ := $(patsubst $(ROOT)/%.c,$(LPB)/composer/%.o,$(APP_SRC))
 LP_IMX_OBJ := $(call lpobj,$(LP_IMX_SRC))
 LP_IMX_STARTUP_OBJ := $(LPB)/libplay/boards/imx/startup_app.o
@@ -160,13 +163,18 @@ m7-relocatable-plus:
 
 # Full M7 link gate. This produces an ELF at each board's application origin;
 # packaging and physical validation remain separate gates.
-$(LPB)/composer.elf: $(LPB)/composer.partial.o $(ROOT)/apps/composer/app_imx.ld \
+$(LPB)/composer.elf: $(LPB)/composer.partial.o $(ROOT)/tools/pack_engines.py $(ROOT)/apps/composer/app_imx.ld \
                     $(LIBPLAY_DIR)/libplay/boards/imx/memory.ld
 	@test -n "$(M7_ORIGIN)" && test -n "$(M7_FLASH_LENGTH)"
 	$(CC) $< $(LP_LINK) -L$(LIBPLAY_DIR)/libplay/boards/imx \
 		-Wl,--defsym=APP_ORIGIN=$(M7_ORIGIN),--defsym=APP_FLASH_LENGTH=$(M7_FLASH_LENGTH) \
-		-T$(ROOT)/apps/composer/app_imx.ld -Wl,-Map=$(LPB)/composer.map -o $@
+		-T$(ROOT)/apps/composer/app_imx.ld -Wl,-Map=$(LPB)/composer.map -o $@.full
+	python3 $(ROOT)/tools/pack_engines.py $(OBJCOPY) $@.full $@
 m7-link: $(LPB)/composer.elf
+	@for f in FM.moth WT.moth FM.MOT WT.MOT; do \
+		test -s $(LPB)/Moth/Engines/$$f || { \
+			python3 $(ROOT)/tools/pack_engines.py $(OBJCOPY) $<.full $< || exit 1; break; }; \
+	done
 .PHONY: m7-link
 m7-link-rt:
 	$(MAKE) m7-link LPB=build/lp_m7_rt \
@@ -201,7 +209,17 @@ m7-package-plus: m7-link-plus
 .PHONY: m7-package-rt m7-package-plus
 
 PLAYEMU_PPF_EXTRACT ?= $(ROOT)/../playemu/.build/ppf-extract
+# Module addresses depend on the linked application origin. Build a
+# separate snapshot card for each M7 image, including the RT bundle.
+define module_card
+	@mkdir -p $(1)/card/Moth/Engines
+	cp $(ROOT)/build/qemu-card/COMPOSER.SYN $(1)/card/
+	python3 $(ROOT)/tools/split_presets.py --factory $(ROOT)/presets/banks $(1)/card
+	cp $(1)/Moth/Engines/*.MOT $(1)/card/Moth/Engines/
+	$(PLAYEMU_MK_SD) $(1)/card $(1)/project.img
+endef
 m7-package-integration-rt: m7-package-rt $(ROOT)/build/qemu-project.img
+	$(call module_card,$(PLAY_DIR))
 	@mkdir -p $(PLAY_DIR)/package-extract
 	$(PLAYEMU_PPF_EXTRACT) $(PLAY_DIR)/PolyendPlay_Moth.ppf $(PLAY_DIR)/package-extract
 	cmp build/$(IMAGE_NAME)_p0_0xb1000.bin $(PLAY_DIR)/package-extract/play-k66.bin
@@ -213,8 +231,9 @@ m7-package-integration-rt: m7-package-rt $(ROOT)/build/qemu-project.img
 	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-rt \
 		--elf $(PLAY_DIR)/composer.elf --image $(PLAY_DIR)/package-extract/play-rt.bin \
-		--app-offset 0x400 --sd-card $(ROOT)/build/qemu-project.img
-m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-project.img
+		--app-offset 0x400 --sd-card $(PLAY_DIR)/project.img
+m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-card/COMPOSER.SYN
+	$(call module_card,$(PLUS_DIR))
 	@mkdir -p build/lp_m7_plus/package-extract
 	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_plus/PlayPlus_Moth.ppf build/lp_m7_plus/package-extract
 	$(PYTHON) $(ROOT)/tools/check_padded_image.py \
@@ -223,7 +242,7 @@ m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-project.img
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf \
 		--image build/lp_m7_plus/package-extract/play-plus.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
+		--sd-card $(PLUS_DIR)/project.img
 .PHONY: m7-package-integration-rt m7-package-integration-plus
 
 # Raw application binaries are for PlayEmu development only. The production
@@ -272,18 +291,20 @@ k66-integration: build/composer.elf $(ROOT)/build/qemu-project.img
 		--elf build/composer.elf --image build/composer.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
 .PHONY: k66-integration
-m7-integration-rt: m7-link-rt $(ROOT)/build/qemu-project.img
+m7-integration-rt: m7-link-rt $(ROOT)/build/qemu-card/COMPOSER.SYN
+	$(call module_card,build/lp_m7_rt)
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-rt \
 		--elf build/lp_m7_rt/composer.elf --image build/lp_m7_rt/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
-m7-integration-plus: m7-link-plus $(ROOT)/build/qemu-project.img
+		--sd-card build/lp_m7_rt/project.img
+m7-integration-plus: m7-link-plus $(ROOT)/build/qemu-card/COMPOSER.SYN
+	$(call module_card,$(PLUS_DIR))
 	$(OBJCOPY) -O binary build/lp_m7_plus/composer.elf build/lp_m7_plus/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf --image build/lp_m7_plus/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
+		--sd-card $(PLUS_DIR)/project.img
 .PHONY: m7-integration-rt m7-integration-plus
 
 # The save gate writes only to a disposable copy of the generated card, then

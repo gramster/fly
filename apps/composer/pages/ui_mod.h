@@ -23,7 +23,9 @@
  *           Row 1  DEPTH | CURVE | POLARITY | PIN STATE | -
  *           Row 2-3 adapt to the focused source: LFO, E1/E2, STEP or RAND.
  *
- * Encoder: MATRIX turn = scroll Y, click = open KNOBS.  KNOBS behaves like
+ * Encoder: MATRIX turn scrolls, hold a grid pad and turn for depth.
+ * Press Shift after the pad for 20-point steps. Click opens KNOBS.
+ * KNOBS behaves like
  * every other dial board (turn edits, push selects/toggles, Shift+push
  * resets).  A / B scroll Y on both pages; PREV is BACK on KNOBS and the
  * existing way to SOUND on MATRIX; NEXT opens KNOBS from MATRIX.

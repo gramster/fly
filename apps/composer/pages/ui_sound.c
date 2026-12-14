@@ -1,4 +1,5 @@
 #include "ui_sound_internal.h"
+#include "apps/composer/core/app_modules.h"
 
 /* ------------------------------------------------------------ presets --- */
 
@@ -262,6 +263,7 @@ static int section_used(int type, int sec)
 {
     int n = sound_params_of_type(type);
 
+    if (type >= ENGINE_ID_PLUGIN) return sec == SEC_SOURCE && n > 0;
     if (type < 0 || type >= (int)(sizeof s_sec_tab / sizeof s_sec_tab[0]) ||
         !s_sec_tab[type].tags)
         return 0;
@@ -803,6 +805,10 @@ void ui_sound_board_build(const ui_ctx_t *c)
 
     /* The plan depends only on the engine type, so a built plan is
      * reused; every getter calls this (four times per drawn frame). */
+#ifdef MOTH_MODULES
+    int controls = psyn_control_count(type);
+    if (ui_sound_bd.controls != controls) ui_sound_bd.ready = 0;
+#endif
     if (type >= 0 && ui_sound_bd.ready == (uint8_t)(type + 1)) return;
     memset(&ui_sound_bd, 0, sizeof ui_sound_bd);
     ui_sound_bd.ready = (uint8_t)(type + 1);
@@ -842,6 +848,28 @@ void ui_sound_board_build(const ui_ctx_t *c)
         board_build_smp(type, n, seen);
         return;
     }
+#ifdef MOTH_MODULES
+    if (type >= ENGINE_ID_PLUGIN && type < ENGINE_ID_MIDI) {
+        ui_sound_bd.controls = controls;
+        bank_open(&ui_sound_bd, SEC_PRESETS);
+        bank_open(&ui_sound_bd, SEC_SOURCE);
+        bank_put_free(&ui_sound_bd, 1, SND_VOICES);
+        for (int id = 0; id < controls; ++id) {
+            if (!psyn_control(type, id)) continue;
+            if (!bank_has_room(&ui_sound_bd, ui_sound_bd.banks - 1))
+                bank_open(&ui_sound_bd, SEC_SOURCE);
+            bank_put_free(&ui_sound_bd, ui_sound_bd.banks - 1, id);
+        }
+        return;
+    }
+#endif
+    if (type == ENGINE_ID_MIDI) {
+        bank_open(&ui_sound_bd, SEC_SOURCE);
+        ui_sound_bd.cell[0][1] = 0;
+        ui_sound_bd.cell[0][2] = 1;
+        return;
+    }
+    if (preset_lib_bank_for_engine(type) >= 0) bank_open(&ui_sound_bd, SEC_PRESETS);
     board_fill_sections(type, n, seen);
     if (ui_sound_bd.banks == 0) {
         bank_open(&ui_sound_bd, SEC_SOURCE);
@@ -877,6 +905,15 @@ const char *ui_sound_bank_name(const ui_ctx_t *c, int bank)
 {
     ui_sound_board_build(c);
     if (bank < 0 || bank >= ui_sound_bd.banks) return "-";
+    if (ui_sound_engine_type_of(c) == ENGINE_ID_MIDI) return "MIDI OUT";
+#ifdef MOTH_MODULES
+    if (bank > 0 && ui_sound_bd.controls) {
+        static const char *const pages[] = {"", "PARAMS 1", "PARAMS 2", "PARAMS 3",
+                                           "PARAMS 4", "PARAMS 5", "PARAMS 6",
+                                           "PARAMS 7", "PARAMS 8"};
+        return pages[bank];
+    }
+#endif
     return s_sec_name[ui_sound_bd.sec[bank]];
 }
 
@@ -976,6 +1013,15 @@ __attribute__((noinline)) int ui_sound_desc_for(const ui_ctx_t *c, int id, param
     proj_track_t *tr = ui_sound_track_of(c);
 
     if (!tr || !out) return -1;
+#ifdef MOTH_MODULES
+    if (id >= ENGINE_MAX_PARAMS) {
+        const engine_param_info_t *info = psyn_control(tr->engine, id);
+        if (!info) return -1;
+        *out = (param_desc_t){.name = info->name, .unit = "", .min = -1, .max = 1,
+                              .curve = PARAM_CURVE_BIPOLAR};
+        return 0;
+    }
+#endif
     return param_desc(param_make(0, PARAM_DOMAIN_ENG, id), tr->engine, out);
 }
 
@@ -1004,6 +1050,11 @@ float ui_sound_value(const ui_ctx_t *c, int id)
 {
     proj_track_t *tr = ui_sound_track_of(c);
 
+#ifdef MOTH_MODULES
+    if (tr && id >= ENGINE_MAX_PARAMS && psyn_control(tr->engine, id)) {
+        return poly_extra_get(tr->env_ext, id - ENGINE_MAX_PARAMS);
+    }
+#endif
     if (!tr || id < 0 || id >= PROJ_PARAMS) return 0.0f;
     return tr->param[id];
 }
@@ -1014,6 +1065,17 @@ __attribute__((noinline)) void ui_sound_param_changed(ui_ctx_t *c, int id, float
 {
     proj_track_t *tr = ui_sound_track_of(c);
 
+#ifdef MOTH_MODULES
+    if (tr && id >= ENGINE_MAX_PARAMS && psyn_control(tr->engine, id)) {
+        composer_undo_push_track(c->track, 0u, "SOUND");
+        poly_extra_set(tr->env_ext, id - ENGINE_MAX_PARAMS, value);
+        app_patch_extra(c->track, tr->engine, tr->env_ext);
+        if (ui_sound_s.param_sink)
+            ui_sound_s.param_sink(ui_sound_s.sink_user, c->track, id, value);
+        ui_sound_s.slot[c->track] = -1;
+        return;
+    }
+#endif
     if (!tr || id < 0 || id >= PROJ_PARAMS) return;
     composer_undo_push_track(c->track, 0u, "SOUND");
     tr->param[id] = value;
@@ -1075,6 +1137,7 @@ static void set_engine(ui_ctx_t *c, int type)
         return;
     }
     ui_sound_s.engine_chosen[c->track] = 1u;
+    memset(tr->env_ext, 0, sizeof tr->env_ext);
     tr->engine = (uint8_t)type;
     tr->type = (uint8_t)type;
     tr->param_count = 0;
@@ -1186,6 +1249,8 @@ static void capture_env_ext(const ui_ctx_t *c, uint8_t *dst)
         (void)fm_env_export(c->track, dst, PROJ_ENV_BYTES);
     else if (tr->engine == ui_sound_wt_id())
         (void)wt_env_export(c->track, dst, PROJ_ENV_BYTES);
+    else if (tr->engine >= ENGINE_ID_PLUGIN && tr->engine < ENGINE_ID_MIDI)
+        memcpy(dst, tr->env_ext, PROJ_ENV_BYTES);
 }
 
 /* Load a preset's extension blob into the track (whichever engine owns the
@@ -1196,6 +1261,13 @@ static void apply_env_ext(ui_ctx_t *c, const uint8_t *src)
     proj_track_t *tr = ui_sound_track_of(c);
 
     if (!tr || !src) return;
+#ifdef MOTH_MODULES
+    if (tr->engine >= ENGINE_ID_PLUGIN && tr->engine < ENGINE_ID_MIDI) {
+        memcpy(tr->env_ext, src, PROJ_ENV_BYTES);
+        app_patch_extra(c->track, tr->engine, src);
+        return;
+    }
+#endif
     if (tr->engine == ui_sound_fm_id())
         (void)fm_env_import(c->track, src, PROJ_ENV_BYTES);
     else if (tr->engine == ui_sound_wt_id())
@@ -1274,27 +1346,34 @@ static void load_slot(ui_ctx_t *c, int slot)
 
 int ui_sound_preset_carousel_count(int bank)
 {
+    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return 1;
+#ifdef MOTH_MODULES
+    return 1 + preset_lib_factory_count(bank) + PRESET_LIB_USER;
+#else
     int count = 1; /* 0 = INIT */
     int i;
-
-    if (bank < 0 || bank >= PRESET_LIB_ENGINES) return 1;
     for (i = 0; i < PRESET_LIB_FACTORY; i++) {
         if (preset_lib_slot_used(bank, i)) count++;
     }
     return count + PRESET_LIB_USER;
+#endif
 }
 
 int ui_sound_preset_carousel_slot(int bank, int idx)
 {
+    if (idx <= 0 || bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
+#ifdef MOTH_MODULES
+    int pos = 1 + preset_lib_factory_count(bank);
+    if (idx < pos) return idx - 1;
+#else
     int pos = 1;
     int i;
-
-    if (idx <= 0 || bank < 0 || bank >= PRESET_LIB_ENGINES) return -1;
     for (i = 0; i < PRESET_LIB_FACTORY; i++) {
         if (!preset_lib_slot_used(bank, i)) continue;
         if (pos == idx) return i;
         pos++;
     }
+#endif
     idx -= pos;
     if (idx >= 0 && idx < PRESET_LIB_USER)
         return PRESET_LIB_FACTORY + idx;
@@ -1357,8 +1436,8 @@ UI_SIZE static void apply_preset_record(ui_ctx_t *c, const preset_record_t *in,
 
         if (param_is_internal(vt, id)) continue;
         if (ui_sound_desc_for(c, id, &d) != 0) continue;
-        ui_sound_param_changed(c, id, ui_sound_quantise(c, id, &d,
-                                                        in->param[id]));
+        ui_sound_param_changed(c, id, tr->engine >= ENGINE_ID_PLUGIN ? in->param[id] :
+                               ui_sound_quantise(c, id, &d, in->param[id]));
     }
     apply_env_ext(c, in->env_ext);
     if (ui_sound_s.ch_sinks.filter_set)
@@ -1396,6 +1475,7 @@ UI_SIZE static void lib_preset_name_done(void *user, bool accepted,
     ui_snprintf(rec.name, sizeof rec.name, "%s", text);
     if (preset_lib_store_user(bank, slot, &rec) == 0)
         (void)preset_lib_save_bank(bank);
+    else ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "RENAME FAILED");
 }
 
 UI_SIZE static void preset_page_step(ui_ctx_t *c, int delta)
@@ -1429,7 +1509,8 @@ UI_SIZE static void preset_page_click(ui_ctx_t *c)
     } else {
         rec = preset_lib_get(bank, slot);
         if (!rec || !rec->used) {
-            ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "EMPTY SLOT");
+            ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg,
+                        preset_lib_slot_used(bank, slot) ? "CHECK PRESET / SYNTH" : "EMPTY SLOT");
             return;
         }
     }
@@ -1463,7 +1544,7 @@ UI_SIZE static void preset_page_store(ui_ctx_t *c)
         slot = preset_lib_first_free_user(bank);
         if (slot < 0) {
             ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg,
-                        "USER BANK FULL");
+                        "USER SLOTS FULL");
             return;
         }
     }
@@ -1477,16 +1558,11 @@ UI_SIZE static void preset_page_store(ui_ctx_t *c)
     ui_snprintf(rec.name, sizeof rec.name, "%s", def_name);
     if (preset_lib_store_user(bank, slot, &rec) == 0) {
         int n = ui_sound_preset_carousel_count(bank);
-        int i;
-
+        /* The final USER entries include even the empty slots. */
+        int i = n - PRESET_LIB_USER + (slot - PRESET_LIB_FACTORY);
         (void)preset_lib_save_bank(bank);
-        for (i = 0; i < n; i++) {
-            if (ui_sound_preset_carousel_slot(bank, i) == slot) {
-                ui_sound_s.preset_sel_idx[c->track] = (int16_t)i;
-                ui_sound_s.preset_active_idx[c->track] = (int16_t)i;
-                break;
-            }
-        }
+        ui_sound_s.preset_sel_idx[c->track] = (int16_t)i;
+        ui_sound_s.preset_active_idx[c->track] = (int16_t)i;
         ui_sound_s.lib_save_bank = (int8_t)bank;
         ui_sound_s.lib_save_slot = (int16_t)slot;
         ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "SAVED USR %02d",
@@ -1494,7 +1570,7 @@ UI_SIZE static void preset_page_store(ui_ctx_t *c)
         ui_textentry_open("PRESET NAME", def_name, 12,
                           UI_TEXT_CHARSET_LABEL, lib_preset_name_done, NULL);
         ui_textentry_set_validator(NULL, NULL, "");
-    }
+    } else ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "PRESET SAVE FAILED");
 }
 
 UI_SIZE static void preset_page_clear_user(ui_ctx_t *c)
@@ -1514,7 +1590,7 @@ UI_SIZE static void preset_page_clear_user(ui_ctx_t *c)
             ui_sound_s.preset_active_idx[c->track] = -1;
         ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "CLEARED USR %02d",
                     slot - PRESET_LIB_FACTORY + 1);
-    }
+    } else ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "DELETE FAILED");
 }
 
 /* --------------------------------------------------------------- keys --- */
@@ -1668,7 +1744,7 @@ __attribute__((noinline)) int ui_sound_choice_count(const ui_ctx_t *c, int item)
     int id = ui_sound_cell_param_raw(c, item);
     param_desc_t d;
 
-    if (id == SND_VOICES) return 2;
+    if (id == SND_VOICES) return 4;
     if (id == SND_ENGINE) return composer_picker_engine_count();
     if (id == SND_XY) return 0;         /* continuous macro: no list */
     if (id == SND_ENV_TGT) return ui_sound_env_target_count_of(ui_sound_env_engine_of(c));
@@ -1690,8 +1766,12 @@ __attribute__((noinline)) void ui_sound_choice_label(const ui_ctx_t *c, int item
     param_desc_t d;
 
     out[0] = '\0';
+    if (ui_sound_engine_type_of(c) == ENGINE_ID_MIDI && id == 1 && (unsigned)idx < 3) {
+        ui_snprintf(out, cap, "%s", idx == 0 ? "USB" : idx == 1 ? "DIN" : "BOTH");
+        return;
+    }
     if (id == SND_VOICES) {
-        ui_snprintf(out, cap, "%s", idx ? "MONO" : "POLY");
+        ui_snprintf(out, cap, "%d", 1 << ui_sound_clamp_int(idx, 0, 3));
         return;
     }
     if (id == SND_ENGINE) {
@@ -1747,21 +1827,25 @@ __attribute__((noinline)) void ui_sound_choice_label(const ui_ctx_t *c, int item
     }
 }
 
+static void set_voice_index(ui_ctx_t *c, int idx)
+{
+    proj_track_t *tr = ui_sound_track_of(c);
+    if (!tr || tr->engine == ENGINE_ID_MIDI) return;
+    idx = ui_sound_clamp_int(idx, 0, 3);
+    int mode = idx == 3 ? 0 : 1 << idx;
+    if (mode == tr->voice_mode) return;
+    tr->voice_mode = (uint8_t)mode;
+    if (ui_sound_s.voice_sink)
+        ui_sound_s.voice_sink(ui_sound_s.voice_user, c->track, mode);
+    ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "VOICES %d", 1 << idx);
+}
+
 static __attribute__((noinline)) void choice_commit(ui_ctx_t *c, int item, int idx)
 {
     int id = ui_sound_cell_param_raw(c, item);
 
     if (id == SND_VOICES) {
-        proj_track_t *tr = ui_sound_track_of(c);
-
-        if (tr) {
-            tr->voice_mode = (uint8_t)(idx ? 1 : 0);
-            if (ui_sound_s.voice_sink) ui_sound_s.voice_sink(ui_sound_s.voice_user, c->track,
-                                           tr->voice_mode);
-            ui_sound_s.slot[c->track] = -1;
-            ui_snprintf(ui_sound_s.msg, sizeof ui_sound_s.msg, "VOICES %s",
-                        idx ? "MONO" : "POLY");
-        }
+        set_voice_index(c, idx);
         return;
     }
     if (id == SND_ENGINE) {
@@ -1803,7 +1887,7 @@ static __attribute__((noinline)) int choice_current(const ui_ctx_t *c, int item)
     if (id == SND_VOICES) {
         proj_track_t *tr = ui_sound_track_of(c);
 
-        return tr ? (int)tr->voice_mode : 0;
+        return tr ? proj_voice_index(tr->voice_mode) : 0;
     }
     if (id == SND_ENGINE) {
         proj_track_t *tr = ui_sound_track_of(c);
@@ -2092,11 +2176,11 @@ void ui_sound_button(ui_ctx_t *c, int btn, bool down)
     }
 }
 
-static int tr_voice_other(const ui_ctx_t *c)
+static void turn_voices(ui_ctx_t *c, int delta)
 {
     proj_track_t *tr = ui_sound_track_of(c);
 
-    return tr ? (tr->voice_mode ? 0 : 1) : 0;
+    if (tr) set_voice_index(c, proj_voice_index(tr->voice_mode) + delta);
 }
 
 void ui_sound_encoder(ui_ctx_t *c, int delta)
@@ -2126,6 +2210,10 @@ void ui_sound_encoder(ui_ctx_t *c, int delta)
         return;
     }
     if (c->page == 0) {
+        if (c->shift && ui_sound_engine_chosen(c->track)) {
+            turn_voices(c, delta);
+            return;
+        }
         /* START page: the turn only slides the engine list.  When the track
          * has no engine yet, browse engine_sel_idx without assigning until PUSH;
          * once assigned, turning switches via set_engine like before. */
@@ -2171,7 +2259,7 @@ void ui_sound_encoder(ui_ctx_t *c, int delta)
     }
     id = ui_sound_cell_param_raw(c, c->hl);
     if (id == SND_VOICES) {
-        choice_commit(c, c->hl, tr_voice_other(c));
+        turn_voices(c, delta);
         return;
     }
     if (id == SND_XY) {
@@ -2273,7 +2361,7 @@ int ui_sound_knob(ui_ctx_t *c, int knob, int delta, int shift)
         return 0;                               /* frame's VOL / TEMPO */
     id = ui_sound_cell_param(c, c->page - 1, knob);
     if (id == SND_VOICES) {
-        choice_commit(c, knob, tr_voice_other(c));
+        turn_voices(c, delta);
         c->hl = (int8_t)knob;
         return 1;
     }

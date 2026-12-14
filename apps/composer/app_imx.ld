@@ -33,6 +33,10 @@ SECTIONS {
         . = ALIGN(4);
         __abi_stamp_end = .;
     } > FLASH
+    .module_crc (READONLY) : ALIGN(4) {
+        __module_crc = .;
+        LONG(0) LONG(0)
+    } > FLASH
     .ramfunc : ALIGN(4) {
         __ramfunc_start = .;
         KEEP(*(.ramfunc))
@@ -70,16 +74,28 @@ SECTIONS {
         . = ALIGN(32);
     } > OCRAM
     ASSERT(SIZEOF(.dma_buffer) <= 32K, "DMA buffers exceed uncached OCRAM window")
-    /* Optional M7 wavetable arrays. Keep them beyond the 32 KiB DMA window
-     * and copy their Flash image during startup. No D-cache coherency is
-     * needed for read-only data in on-chip OCRAM. */
-    .wt_data ORIGIN(OCRAM) + 32K : ALIGN(4) {
-        __wt_data_start = .;
-        *(.wt_data*)
+    /* Fixed hot slots. Only the sidecars carry these load images. */
+    .moth_fm : ALIGN(32) {
+        __fm_begin = .;
+        KEEP(*(.moth_fm))
         . = ALIGN(4);
+        __fm_end = .;
+    } > ITCM AT > FLASH
+    .moth_wt : ALIGN(32) {
+        __wt_begin = .;
+        KEEP(*(.moth_wt))
+        . = ALIGN(4);
+        __wt_end = .;
+    } > ITCM AT > FLASH
+    /* Startup sees an empty copy. The loader installs the bank with WT. */
+    .moth_bank ORIGIN(OCRAM) + 32K : ALIGN(4) {
+        __wt_data_start = .;
         __wt_data_end = .;
+        KEEP(*(.wt_data*))
+        . = ALIGN(4);
+        __bank_end = .;
     } > OCRAM AT > FLASH
-    __wt_data_load = LOADADDR(.wt_data);
+    __wt_data_load = LOADADDR(.moth_bank);
     .sdram_bss (NOLOAD) : ALIGN(8) {
         _ssdram_bss = .;
         *(.sdram_bss*)
@@ -106,6 +122,8 @@ SECTIONS {
     } > SAMPLE
     ASSERT(_stack_top - _ebss >= 8192, "DTCM stack headroom below 8 KiB")
     ASSERT(Reset_Handler < ORIGIN(FLASH) + 0x1000, "reset outside first 4 KiB")
+    ASSERT(SIZEOF(.moth_wt) + SIZEOF(.moth_bank) + 16 <= 128K, "WT module too large")
+    ASSERT(SIZEOF(.moth_fm) + 16 <= 128K, "FM module too large")
     ASSERT(__ramfunc_hi_end <= ORIGIN(ITCM) + LENGTH(ITCM), "ITCM overflow")
     ASSERT(_esession_bss <= 0x80600000, "session overlaps app pool")
     ASSERT(_esdram_bss <= 0x80900000, "app overlaps project pool")

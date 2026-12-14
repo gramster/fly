@@ -3,6 +3,12 @@
  * Moved verbatim out of main.c.
  */
 #include "composer_internal.h"
+#include "app_modules.h"
+#ifdef MOTH_MODULES
+#include "sdk/libplay/src/fatfs_bridge.h"
+#include "sdk/libplay/vendor/fatfs/ff.h"
+#endif
+
 #include "step_lane.h"
 #include "usb_syslog.h"
 #include "sd_retry.h"
@@ -10,6 +16,15 @@
 
 #include "engine/engines/fm.h"
 #include "engine/engines/wavetable.h"
+
+#ifdef MOTH_MODULES
+/* Older P2TR tracks have zero padding. Preserve their armed behaviour. */
+#define EMPTY_TRACK 0x4d45u
+static int has_sound(const proj_track_t *tr)
+{
+    return tr->engine != ENGINE_ID_WAVETABLE || tr->pad != EMPTY_TRACK;
+}
+#endif
 
 /* Last mount outcome is shown by the Project page when no filesystem is
  * available. -1 is a controller/card failure; -2 is a readable exFAT volume;
@@ -136,6 +151,18 @@ int mount_sd(void)
         usb_syslog_emit(g_status);
         return -1;
     }
+#ifdef MOTH_MODULES
+    /* Use a single FatFs volume/cache for all I/O, including FAT32 LFNs.
+     * The SDK bridge binds diskio, then rejects non-exFAT after f_mount.
+     * Verify the mounted root before enabling bridge dispatch on FAT32. */
+    if (!g_fs.exfat) {
+        DIR dir;
+        (void)fatfs_bridge_mount(&g_fs);
+        if (f_opendir(&dir, "/") != FR_OK) return -1;
+        (void)f_closedir(&dir);
+        g_fs.exfat = 1;
+    }
+#endif
     g_sd_mount_result = 0;
     hal_debug_misc[0] = (uint32_t)fast;
     s_sd_retry.fast = fast;
@@ -145,6 +172,9 @@ int mount_sd(void)
         ui_snprintf(g_status, sizeof g_status, "SD RECOVER ERR");
     else
         ui_snprintf(g_status, sizeof g_status, "SD READY");
+#ifdef MOTH_MODULES
+    preset_lib_set_fs(&g_preset_fs);
+#else
     for (int b = 0; b < PRESET_LIB_ENGINES; b++) {
         const char *bp = preset_lib_bank_path(b);
 
@@ -152,6 +182,7 @@ int mount_sd(void)
     }
     preset_lib_set_fs(&g_preset_fs);
     preset_lib_load_all();
+#endif
     return 0;
 }
 
@@ -168,11 +199,68 @@ UI_SIZE static int preset_board_write(void *user, const char *path,
 {
     (void)user;
     if (!hal_sd_ready() || !path) return -1;
+#ifdef MOTH_MODULES
+    char parent[96];
+    if (strlen(path) >= sizeof parent) return -1;
+    strcpy(parent, path);
+    for (char *p = parent; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        FRESULT rc = f_mkdir(parent);
+        if (rc != FR_OK && rc != FR_EXIST) return -1;
+        *p = '/';
+    }
+#endif
     return fat32_write_file_atomic(&g_fs, path, buf, len);
 }
 
+#ifdef MOTH_MODULES
+/* Foreground only. Keep the bounded traversal off the main stack. */
+static int preset_walk(const char *root, void (*visit)(const char *))
+{
+    static DIR dirs[5];
+    static FILINFO entry;
+    static char path[160];
+    unsigned depth = 0;
+    size_t ends[5];
+    strcpy(path, root);
+    FRESULT rc = f_opendir(&dirs[0], path);
+    if (rc == FR_NO_PATH || rc == FR_NO_FILE) return 0;
+    if (rc != FR_OK) return -1;
+    ends[0] = strlen(path);
+    for (;;) {
+        rc = f_readdir(&dirs[depth], &entry);
+        if (rc != FR_OK || !entry.fname[0]) {
+            (void)f_closedir(&dirs[depth]);
+            if (rc != FR_OK || !depth) break;
+            --depth;
+            continue;
+        }
+        if (entry.fname[0] == '.' || (entry.fattrib & (AM_HID | AM_SYS))) continue;
+        size_t n = ends[depth];
+        if (n + 1 + strlen(entry.fname) >= sizeof path) continue;
+        path[n] = '/';
+        strcpy(path + n + 1, entry.fname);
+        if (entry.fattrib & AM_DIR) {
+            if (depth < 4 && f_opendir(&dirs[depth + 1], path) == FR_OK)
+                ends[++depth] = strlen(path);
+        } else visit(path);
+    }
+    while (depth) (void)f_closedir(&dirs[--depth]);
+    return rc == FR_OK ? 0 : -1;
+}
+
+static int preset_remove(const char *path)
+{
+    return fat32_unlink(&g_fs, path);
+}
+#endif
+
 const preset_lib_fs_t g_preset_fs = {
-    NULL, preset_board_read, preset_board_write
+    NULL, preset_board_read, preset_board_write,
+#ifdef MOTH_MODULES
+    preset_walk, preset_remove
+#endif
 };
 
 static int seq_wait_ack(uint32_t sent, uint32_t timeout_ms)
@@ -256,6 +344,10 @@ static void sd_export_env_tables(void)
     for (t = 0; t < PROJ_TRACKS; t++) {
         proj_track_t *tr = &p->track[t];
 
+#ifdef MOTH_MODULES
+        tr->pad = ui_sound_engine_chosen(t) ? 0 : EMPTY_TRACK;
+        if (tr->engine >= ENGINE_ID_PLUGIN && tr->engine < ENGINE_ID_MIDI) continue;
+#endif
         memset(tr->env_ext, 0, PROJ_ENV_BYTES);
         if (tr->engine == (uint8_t)engine_type_find("fm"))
             (void)fm_env_export(t, tr->env_ext, PROJ_ENV_BYTES);
@@ -305,6 +397,9 @@ void project_v2_apply(void)
         if (n > PROJ_PARAMS) n = PROJ_PARAMS;
         for (i = 0; i < n; i++)
             engine_param(&g_engine, t, i, tr->param[i]);
+#ifdef MOTH_MODULES
+        app_patch_extra(t, tr->engine, tr->env_ext);
+#endif
         engine_filter_apply(&g_engine, t, p->filter[t].v);
         /* The track's engine extension blob (the FM or wavetable envelope
          * table; versioned, clamped by the engine's import).  A missing or
@@ -338,6 +433,13 @@ void project_v2_apply(void)
             else g_u1.mix_solo_mask &= (uint16_t)~(1u << t);
         }
         seq_set_mute(&g_la.seq, t, tr->muted);
+#ifdef MOTH_MODULES
+        if (!has_sound(tr)) {
+            g_track_armed[t] = 0;
+            ui_sound_set_engine_chosen(t, 0);
+            continue;
+        }
+#endif
         g_track_armed[t] = 1u;
         ui_sound_set_preset_chosen(t, 1);
     }
@@ -1075,7 +1177,7 @@ UI_SIZE static int load_project_path_runtime(const char *path)
                 memset(&vc, 0, sizeof vc);
                 vc.type = CMD_VOICE_MODE;
                 vc.scope = (uint8_t)t;
-                vc.a = (uint16_t)(p->track[t].voice_mode ? 1 : 0);
+                vc.a = p->track[t].voice_mode;
                 (void)cmd_push(&g_cmd, &vc);
             }
         }
@@ -1256,7 +1358,7 @@ static void cue_prepare_snapshots(void)
         memset(sn, 0, sizeof *sn);
         sn->engine = tr->engine;
         sn->param_count = (uint16_t)n;
-        sn->voice_mode = tr->voice_mode ? 1u : 0u;
+        sn->voice_mode = tr->voice_mode;
         if (n > 0) memcpy(sn->param, tr->param, (size_t)n * sizeof(float));
         memcpy(sn->filter, p->filter[t].v, sizeof sn->filter);
         memcpy(sn->env_ext, tr->env_ext, sizeof sn->env_ext);
@@ -1377,6 +1479,18 @@ void cue_service(void)
             g_cue.smp_loading = 1;
             return;
         }
+#ifdef MOTH_MODULES
+        uint32_t incoming = 0;
+        for (int t = 0; t < PROJ_TRACKS; ++t) {
+            const proj_track_t *tr = &proj_back()->track[t];
+            if (has_sound(tr) && tr->engine < ENGINE_ID_LIMIT)
+                incoming |= 1u << tr->engine;
+        }
+        if (app_modules_preload(incoming)) {
+            cue_fail("CUE: CHECK ENGINES");
+            return;
+        }
+#endif
         cue_prepare_snapshots();
         g_cue.state = CUE_READY;
         {

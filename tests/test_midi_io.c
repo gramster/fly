@@ -223,8 +223,34 @@ static void test_clock_in(void)
     CHECK(midi_io_ext_tempo(now + 900000u, 0, &bpm) == 0);
 }
 
+static void test_output_track(void)
+{
+    midi_io_init(fake_send);
+    g_n = 0;
+    seq_event_t on = ev(0, 63, 112, SEQ_EVF_ON);
+    midi_io_audio_route(0, 12, 2);
+    midi_io_audio_note(&on);
+    midi_io_send_cc(0, 74, 95);
+    midi_io_audio_route(0, 4, 1);
+    midi_io_audio_note(&on);
+    midi_io_poll(0, 0, 0);
+    CHECK(g_n == 4);
+    CHECK(g_log[0].m.channel == 11 && g_log[0].port == MIDI_IO_PORT_DIN);
+    CHECK(g_log[1].m.type == MIDI_MSG_NOTE_OFF && g_log[1].m.channel == 11 &&
+          g_log[1].port == MIDI_IO_PORT_DIN);
+    CHECK(g_log[2].m.channel == 3 && g_log[2].port == MIDI_IO_PORT_USB);
+    CHECK(g_log[3].m.type == MIDI_MSG_CC && g_log[3].m.channel == 11 &&
+          g_log[3].port == MIDI_IO_PORT_DIN);
+    midi_io_audio_route(0, 0, 0);
+    midi_io_audio_note(&on);
+    midi_io_poll(1, 0, 0);
+    CHECK(g_n == 5 && g_log[4].m.type == MIDI_MSG_NOTE_OFF);
+    CHECK(midi_io_settings()->out_ch[0] == 0);
+}
+
 int main(void)
 {
+    test_output_track();
     test_note_out();
     test_cc_out();
     test_clock_out();

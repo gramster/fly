@@ -102,7 +102,7 @@ def click(proc, x, y):
         time.sleep(.3)
 
 
-def check_knobs(proc, raw_a_addr, machine):
+def check_knobs(proc, raw_a_addr, wake_addr, machine):
     # The panel's 15 knob centers, from PlayEmu's 2304x1692 skin at 2/3.
     for knob in range(15):
         x = round((([839, 1049, 1259, 1470, 1680][knob % 5] + 50) * 2) / 3)
@@ -110,16 +110,67 @@ def check_knobs(proc, raw_a_addr, machine):
         pointer(proc, x, y)
         address = raw_a_addr + knob * 2
         before = memory(proc, address, 2)
+        wakes = wake_addr + knob * 4
+        initial = u32(proc, wakes)
         wheel(proc)
         deadline = time.monotonic() + 2.0
         while memory(proc, address, 2) == before:
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"{machine}: knob {knob} ADC stayed flat")
             time.sleep(.05)
+        # Raw samples alone can change without passing the two-step wake filter.
+        while u32(proc, wakes) == initial:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{machine}: knob {knob} failed to wake")
+            wheel(proc)
+            time.sleep(.08)
+
+
+def check_live_matrix(proc, pins, encoder, machine):
+    # The fixture has existing routes. g_cfg starts with a table of
+    # four-byte mod_pin_t records. A new route takes the first empty slot.
+    table = memory(proc, pins, 64)
+    slot = table[::4].index(255)
+    pins += 4 * slot
+
+    def depth():
+        return memory(proc, pins, 4)[2]
+
+    def wait_depth(expected):
+        deadline = time.monotonic() + .4
+        while depth() != expected:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{machine}: matrix expected {expected}, "
+                                   f"slot={slot}, pins={memory(proc, pins - slot * 4, 64).hex()}")
+            time.sleep(.01)
+
+    click(proc, 1429, 741)  # MOD
+    pointer(proc, 113, 533)  # top-left cell
+    def hold(down):
+        reply(proc, {"execute": "input-send-event", "arguments": {"events": [
+            {"type": "btn", "data": {"button": "left", "down": down}}
+        ]}})
+
+    hold(True)
+    wait_depth(35)
+    pointer(proc, 117, 410)
+    wheel(proc)
+    wait_depth(36)
+    hold(False)
+    time.sleep(.08)
+    before = u32(proc, encoder)
+    wheel(proc)
+    time.sleep(.3)
+    if u32(proc, encoder) != before + 1 or depth() != 36:
+        raise RuntimeError(f"{machine}: released matrix turn still editing or missed")
+    click(proc, 1429, 741)
+    print(f"{machine}: live MOD hold +35 to +36 and release passed")
 
 
 def check_pads(proc, mode_addr, status_addr, track_addr, machine,
-               led_path=None, initial_leds=None):
+               led_path=None, initial_leds=None, live=False):
+    responses = []
+    started = 0.0
     # Both TCA8418 buses feed the same app event queue: grid pads use the
     # left bus; track columns 16/17 use the right bus.
     pad_x = [127, 232, 336, 440, 544, 649, 753, 857, 961, 1065,
@@ -127,6 +178,11 @@ def check_pads(proc, mode_addr, status_addr, track_addr, machine,
     pad_y = [758, 862, 966, 1071, 1178, 1282, 1386, 1490]
 
     def press(row, col, down):
+        nonlocal started
+        if down:
+            started = time.monotonic()
+        elif live:
+            responses.append(time.monotonic() - started)
         pointer(proc, round((pad_x[col] + 42) * 2 / 3),
                 round((pad_y[row] + 41) * 2 / 3))
         reply(proc, {"execute": "input-send-event", "arguments": {"events": [
@@ -174,6 +230,12 @@ def check_pads(proc, mode_addr, status_addr, track_addr, machine,
         await_value(track_addr, 4, track.to_bytes(4, "little"),
                     f"right keypad track {track + 1}")
         press(row, col, False)
+    if live:
+        worst = max(responses)
+        print(f"{machine}: {len(responses)} live pad actions, "
+              f"slowest observed response {worst * 1000:.0f} ms (host)")
+        if worst > 0.4:
+            raise RuntimeError(f"{machine}: sluggish pad response during playback")
 
 
 def main():
@@ -191,6 +253,8 @@ def main():
     parser.add_argument("--sd-card", type=Path, required=True)
     parser.add_argument("--random-step", action="store_true",
                         help="randomize the wavetable STEP page before playback")
+    parser.add_argument("--live-input", action="store_true",
+                        help="exercise pad buses and all panel knobs during playback")
     parser.add_argument("--acid303", action="store_true",
                         help="load ACID 303 from the SD preset bank before STEP")
     parser.add_argument("--moog-house", action="store_true",
@@ -222,6 +286,10 @@ def main():
                                  r"^([0-9a-f]+) 0000000c b stable$")
     knob_addr = symbol_address(args.nm, elf,
                                r"^([0-9a-f]+) 0000001e b raw_a$")
+    wake_addr = symbol_address(args.nm, elf,
+                                   r"^([0-9a-f]+) 00000040 B g_u1_wake_stats$")
+    if args.live_input:
+        pins_addr = symbol_address(args.nm, elf, r"^([0-9a-f]+) [0-9a-f]+ b g_cfg$")
     mode_addr = symbol_address(args.nm, elf,
                                r"^([0-9a-f]+) [0-9a-f]+ B g_u1$")
     track_addr = symbol_address(args.nm, elf,
@@ -249,7 +317,7 @@ def main():
     isr_max_addr = symbol_address(args.nm, elf,
                                   r"^([0-9a-f]+) 00000004 B hal_audio_isr_cycles_max$")
     guard_count_addr = symbol_address(args.nm, elf,
-                                      r"^([0-9a-f]+) 00000004 b g_guard_count$")
+                                      r"^([0-9a-f]+) 00000004 [bB] g_guard_count$")
     seq_late_addr = symbol_address(args.nm, elf,
                                    r"^([0-9a-f]+) 00000004 B g_seq_late$")
     cache_active_addr = (symbol_address(
@@ -408,7 +476,7 @@ def main():
             click(proc, 1425, 150)
             if not memory(proc, status_addr, 40).startswith(b"RANDOMIZE"):
                 raise RuntimeError(f"{args.machine}: STEP randomize was ignored")
-        check_knobs(proc, knob_addr, args.machine)
+        check_knobs(proc, knob_addr, wake_addr, args.machine)
         pointer(proc, 117, 410)
         before = int.from_bytes(memory(proc, encoder_addr, 4), "little",
                                 signed=True)
@@ -427,13 +495,29 @@ def main():
                 {"type": "btn", "data": {"button": "left", "down": down}}
             ]}})
             time.sleep(.3)
+        if args.live_input:
+            before_audio = u32(proc, callbacks_addr)
+            before_cuts = u32(proc, guard_count_addr)
+            before_late = u32(proc, seq_late_addr)
+            if u32(proc, playing_addr) != 1:
+                raise RuntimeError(f"{args.machine}: transport inactive before live input")
+            check_pads(proc, mode_addr, status_addr, track_addr, args.machine, live=True)
+            check_live_matrix(proc, pins_addr, encoder_addr, args.machine)
+            check_knobs(proc, knob_addr, wake_addr, args.machine)
+            if u32(proc, callbacks_addr) == before_audio or u32(proc, playing_addr) != 1:
+                raise RuntimeError(f"{args.machine}: playback stalled during live input")
+            print(f"{args.machine}: live edits spanned "
+                  f"{u32(proc, callbacks_addr) - before_audio} audio callbacks, "
+                  f"guard cuts during edits={u32(proc, guard_count_addr) - before_cuts}, "
+                  f"late before/after={before_late}/{u32(proc, seq_late_addr)}")
+            pointer(proc, 340, 410)
         time.sleep(args.play_seconds)
         playing = int.from_bytes(memory(proc, playing_addr, 4), "little")
         if playing != 1:
             raise RuntimeError(f"{args.machine}: Play key did not start transport")
         late = u32(proc, seq_late_addr)
         if late:
-            raise RuntimeError(f"{args.machine}: {late} late sequencer events during playback")
+            raise RuntimeError(f"{args.machine}: {late} late sequencer counts during playback, guard cuts={u32(proc, guard_count_addr)}, underruns={u32(proc, underruns_addr)}")
         time.sleep(0.3)
         packets = bytes(midi_packets)
         if bytes.fromhex("0f fa 00 00") not in packets or \

@@ -1129,10 +1129,10 @@ static void test_board_knobs(proj_project_t *p, play_t *pl)
                 if (id == SND_VOICES_ID) {
                     int before_mode = tr->voice_mode;
 
-                    CHECK(ui_sound_knob(&c, k, 1, 0) == 1,
+                    CHECK(ui_sound_knob(&c, k, before_mode ? 1 : -1, 0) == 1,
                           "the VOICES cell turns");
                     CHECK(tr->voice_mode != before_mode,
-                          "a VOICES turn flips POLY/MONO");
+                          "a VOICES turn changes the cap");
                     continue;
                 }
                 if (sample_cell_rests(&c, id)) continue;
@@ -1284,9 +1284,7 @@ static void test_shift_step(proj_project_t *p, play_t *pl)
     CHECK((int)n1 - (int)n0 >= 256 - 64 && (int)n1 - (int)n0 <= 256 + 64,
           "a plain detent stays fine");
 
-    /* No engine shows the generic SOURCE bank any more (FM, wavetable,
-     * drums2 and sample all have fixed boards), so no board has a
-     * VOICES cell: a knob turn never re-voices the track. */
+    /* The sample rack keeps its own encoder. */
     fresh(&c, p, pl);
     ui_sound_set_voice_sink(on_voice, NULL);
     tr = &p->track[0];
@@ -1300,17 +1298,25 @@ static void test_shift_step(proj_project_t *p, play_t *pl)
     s_voice_mode = -99;
     ui_sound_encoder(&c, 1);
     CHECK(tr->voice_mode == 0 && s_voice_mode == -99,
-          "no board cell re-voices the track any more");
-    /* The VOICES cell lived on the generic SOURCE bank.  The wavetable, FM
-     * and drums2 engines never had one, and the TAPE RACK redesign
-     * gives the sample engine START/RACK/PLAY&CHOP/SHAPE&ENV instead, so no
-     * SOUND page shows a VOICES cell any more.  The model keeps
-     * voice_mode; a later page can host the toggle. */
+          "rack browsing leaves voices unchanged");
+    c.page = 0;
+    c.shift = 1;
+    ui_sound_set_engine_chosen(0, 1);
+    int engine = tr->engine;
+    const int caps[] = {4, 2, 1, 2, 4, 8};
+    for (int i = 0; i < 6; i++) {
+        ui_sound_encoder(&c, i < 3 ? -1 : 1);
+        CHECK(tr->engine == engine && proj_voice_limit(tr->voice_mode) == caps[i] &&
+              s_voice_mode == tr->voice_mode, "Shift turn changes only the voice cap");
+    }
+    CHECK(!tr->voice_mode, "eight voices keeps legacy POLY encoding");
+    c.page = 2;
+    c.shift = 0;
+    CHECK(ui_sound_choice_count(&c, 9) == 4, "sample VOICES has four choices");
+    CHECK(ui_sound_knob(&c, 9, -2, 0) && s_voice_mode == 2,
+          "sample VOICES knob uses the same limits");
 }
 
-
-/* R2: the VOICES row lives at the end of the SOUND pages and toggles
- * POLY/MONO through the frame sink. */
 static void test_bank_api(void)
 {
     proj_preset_t pr, out;
@@ -2689,6 +2695,28 @@ static void test_preset_carousel_and_gating(proj_project_t *p, play_t *pl)
     ui_sound_reset();
 }
 
+static void test_plugin_page(proj_project_t *p, play_t *pl)
+{
+    static engine_vtable_t plugin;
+    static engine_param_info_t controls[ENGINE_MAX_PARAMS];
+    ui_ctx_t c;
+
+    plugin = *engine_type(ENGINE_ID_FM);
+    plugin.name = "synth";
+    plugin.param_count = ENGINE_MAX_PARAMS;
+    plugin.param_info = controls;
+    for (int j = 0; j < ENGINE_MAX_PARAMS; ++j)
+        controls[j] = (engine_param_info_t){j, 0, -1, 1, 0, "Test", ""};
+    CHECK(engine_register(ENGINE_ID_PLUGIN, &plugin) == 0, "register test synth");
+    fresh(&c, p, pl);
+    p->track[0].engine = p->track[0].type = ENGINE_ID_PLUGIN;
+    p->track[0].param_count = 0;
+    ui_sound_enter(&c);
+    CHECK(ui_sound_page_count(&c) == 4, "START and three plugin control banks");
+    for (int j = 0; j < ENGINE_MAX_PARAMS; ++j)
+        CHECK(bank_of_param(&c, j) >= 0, "every plugin parameter is reachable");
+}
+
 int main(int argc, char **argv)
 {
     proj_project_t *p = proj_get();
@@ -2732,6 +2760,7 @@ int main(int argc, char **argv)
     test_preset_carousel_and_gating(p, &pl);
     test_shots(p, &pl, shots);
     test_drum_shots(p, &pl, shots);
+    test_plugin_page(p, &pl);
 
     printf("test_ui_sound: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

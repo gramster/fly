@@ -61,7 +61,7 @@ static void draw_mini_bar(ui_dl_t *dl, const ui_theme_t *t,
         if (v->piano && ((v->out_above | v->out_below | v->out_scale) >> col) & 1u)
             gfx_rect(dl, x, BAR_Y0 - 2, x + 3, BAR_Y0 - 1, t->grey,
                      UI_ROLE_GREY);
-        if (col == (int)v->sel_col)
+        if (v->selected_cols & (1u << col))
             gfx_rect(dl, x, BAR_Y1 + 1, x + BAR_W, BAR_Y1 + 2, t->ink,
                      UI_ROLE_INK);
     }

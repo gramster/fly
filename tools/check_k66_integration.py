@@ -33,6 +33,8 @@ def main():
                                        r"^([0-9a-f]+) 00000040 B g_u1_trk_base_vol$")
     knob_addr = symbol_address(args.nm, args.elf.resolve(),
                                r"^([0-9a-f]+) 0000001e b raw_a$")
+    wake_addr = symbol_address(args.nm, args.elf.resolve(),
+                               r"^([0-9a-f]+) 00000040 B g_u1_wake_stats$")
     mode_addr = symbol_address(args.nm, args.elf.resolve(),
                                r"^([0-9a-f]+) [0-9a-f]+ B g_u1$")
     track_addr = symbol_address(args.nm, args.elf.resolve(),
@@ -106,7 +108,7 @@ def main():
         check_pads(proc, mode_addr, status_addr, track_addr, "play-k66")
         if int.from_bytes(memory(proc, keypad_status_addr + 12, 4), "little") < 8:
             raise RuntimeError("K66 keypad status did not count pad events")
-        check_knobs(proc, knob_addr, "play-k66")
+        check_knobs(proc, knob_addr, wake_addr, "play-k66")
         pointer(proc, 117, 410)
         before = int.from_bytes(memory(proc, encoder_addr, 4), "little",
                                 signed=True)

@@ -50,42 +50,17 @@ static const seq_lane_pattern_t *active_lanes(const proj_project_t *p,
     return &p->track[track].pattern[active].lanes;
 }
 
-/* First ON cell in the pattern, early-exits, so an empty grid is the only
- * full scan (8 x N).  Called on edits, pattern changes and one safety scan,
- * never for every track on every block. */
-static int lanes_have_on(const seq_lane_pattern_t *pat)
-{
-    int lane, step, n;
-
-    if (!pat) return 0;
-    n = (int)pat->steps;
-    if (n < 1) n = 1;
-    if (n > SEQ_LANE_MAX_STEPS) n = SEQ_LANE_MAX_STEPS;
-    for (lane = 0; lane < SEQ_LANE_COUNT; lane++) {
-        for (step = 0; step < n; step++) {
-            const seq_lane_step_t *c = seq_lane_cell_const(pat, lane, step);
-
-            if (c && (c->flags & SEQ_LANE_FLAG_ON)) return 1;
-        }
-    }
-    return 0;
-}
-
 /* The core's R-NOTE set is an absolute semitone mask; the project scale mask
  * is relative to its root, so rotate it once at bind. */
 static uint16_t rotated_scale(const seq_t *s)
 {
     uint16_t mask = s ? s->scale.mask : 0u;
-    uint16_t out = 0u;
-    int root, i;
+    unsigned root;
 
     if (!mask) return 0x0AB5u;      /* C major, the core's default */
-    root = s ? (int)s->scale.root % 12 : 0;
-    for (i = 0; i < 12; i++) {
-        int rel = (i - root + 12) % 12;
-
-        if (mask & (uint16_t)(1u << rel)) out |= (uint16_t)(1u << i);
-    }
+    root = s->scale.root % 12u;
+    unsigned notes = mask & 0x0FFFu;
+    uint16_t out = (uint16_t)(((notes << root) | (notes >> (12u - root))) & 0x0FFFu);
     return out ? out : mask;
 }
 
@@ -107,14 +82,14 @@ static void lane_emit(void *user, const seq_event_t *ev)
  * a rebind. */
 static void bind_track(step_play_t *sp, seq_la_t *la,
                        const proj_project_t *proj, int track, uint32_t tick,
-                       int transport)
+                       int transport, const seq_lane_pattern_t *pat,
+                       uint16_t project_scale)
 {
-    const seq_lane_pattern_t *pat = active_lanes(proj, track);
     /* R-NOTE picks from the project scale, or any semitone on a CHROM
      * track. */
     uint16_t mask = (proj && track >= 0 && track < PROJ_TRACKS &&
                      proj->track[track].ugen.scale == SEQ_UGEN_SCALE_CHROMATIC)
-        ? 0x0FFFu : rotated_scale(la ? &la->seq : NULL);
+        ? 0x0FFFu : project_scale;
 
     if (!sp || !la || !pat) return;
     if (sp->bound[track] && sp->pat[track] == pat) {
@@ -167,10 +142,12 @@ void step_play_start(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
     sp->emit_block = block;
     sp->transport = 1;
     sp->armed = 1;
+    uint16_t scale = rotated_scale(&la->seq);
     for (t = 0; t < STEP_PLAY_TRACKS; t++) {
-        sp->has_lane[t] = (uint8_t)lanes_have_on(active_lanes(proj, t));
+        const seq_lane_pattern_t *pat = active_lanes(proj, t);
+        sp->has_lane[t] = (uint8_t)seq_lane_any_on(pat);
         sp->check[t] = 0;
-        bind_track(sp, la, proj, t, tick, 1);
+        bind_track(sp, la, proj, t, tick, 1, pat, scale);
         /* bind_track() returns early when already bound to the active pattern
          * (e.g. after boot idle scan or STOP -> PLAY); start the lane clock
          * here at tick 0 so step 0 is never skipped. */
@@ -210,7 +187,7 @@ int step_play_scan_track(step_play_t *sp, const proj_project_t *proj,
 {
     if (!sp || track < 0 || track >= STEP_PLAY_TRACKS) return 0;
     sp->has_lane[track] =
-        (uint8_t)lanes_have_on(active_lanes(proj, track));
+        (uint8_t)seq_lane_any_on(active_lanes(proj, track));
     sp->check[track] = 0;
     return sp->has_lane[track] != 0;
 }
@@ -225,6 +202,7 @@ void step_play_run(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
                    uint32_t block, uint32_t tick)
 {
     int rescan_trk = -1;
+    uint16_t scale = 0;
     int t;
 
     if (!sp || !la) return;
@@ -247,14 +225,16 @@ void step_play_run(step_play_t *sp, seq_la_t *la, proj_project_t *proj,
         }
         if (sp->check[t] || t == rescan_trk) {
             sp->check[t] = 0;
-            sp->has_lane[t] = (uint8_t)lanes_have_on(pat);
+            sp->has_lane[t] = (uint8_t)seq_lane_any_on(pat);
         }
         if (!sp->has_lane[t] && !sp->running[t] && !pat_changed) {
             sp->last_tick[t] = tick;
             continue;
         }
         /* Bind first: the pattern pointer can change on a clip launch. */
-        bind_track(sp, la, proj, t, tick, sp->transport && sp->has_lane[t]);
+        if (!scale) scale = rotated_scale(&la->seq);
+        bind_track(sp, la, proj, t, tick, sp->transport && sp->has_lane[t],
+                   pat, scale);
 
         if (!sp->transport) {
             if (sp->running[t]) {

@@ -263,7 +263,6 @@ static uint8_t g_ui_font_block[UI_FONT_BLOCK_BYTES]
 
 
 int g_ui_ok;
-uint32_t g_ui_sig;
 int32_t g_font_rc[UI_FONT_COUNT];
 uint32_t g_font_retries;
 uint32_t g_font_failures;
@@ -525,10 +524,12 @@ UI_SIZE static uint32_t bt_ui_sig(void)
     h = bt_sig_mix(h, (uint32_t)g_bt_takeover.active);
     h = bt_sig_mix(h, g_bt_takeover_gen);
     h = bt_sig_mix(h, (uint32_t)g_u1.mode);
-#if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
+#if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
     if (on_main && g_u1.mode == UI_MODE_SYSTEM)
-        h = bt_sig_mix(h, hal_millis() / 1000u);
+        h = bt_sig_mix(h, hal_millis() / 250u);
 #endif
+    if (on_main && g_u1.mode == UI_MODE_SOUND)
+        h = bt_sig_mix(h, proj_get()->track[g_track].voice_mode);
     h = bt_sig_mix(h, (uint32_t)g_u1.hl_index);
     h = bt_sig_mix(h, (uint32_t)g_u1.page);
     h = bt_sig_mix(h, (uint32_t)g_u1.page_count);
@@ -638,7 +639,7 @@ UI_SIZE static uint32_t bt_ui_sig(void)
                     &g_engine, g_track, id) * 1000.0f));
         }
     }
-    return h;
+    return h ? h : 1u; /* zero is reserved for a forced redraw */
 }
 
 
@@ -898,17 +899,13 @@ UI_SIZE static void u1_build_page(void)
 
             step_lane_page_view(&v, g_track, g_u1.step_first,
                                 (uint32_t)play_tick, playing, hl);
-            if (g_u1.step_held_row >= 0 && g_u1.step_held_col >= 0) {
-                v.context = bt_str("T%02d  V%d S%02d", g_track + 1,
-                                   (int)g_u1.step_held_row + 1,
-                                   v.first + (int)g_u1.step_held_col + 1);
-            } else if (v.steps > STEP_PAGE_STEPS) {
+            if (v.steps > STEP_PAGE_STEPS) {
                 /* The steps on the pads: NEXT/PREV move them by one. */
                 v.context = bt_str("T%02d  \xc2\xb7  S%02d-%02d/%d",
                                    g_track + 1, v.first + 1,
                                    v.first + STEP_PAGE_STEPS, v.steps);
             } else {
-                v.context = bt_str("T%02d  \xc2\xb7  LANE", g_track + 1);
+                v.context = bt_str("T%02d  %s", g_track + 1, v.piano ? "PIANO" : "LANES");
             }
             step_lane_page_draw(&g_ui_dl, t, &v);
         }
@@ -1034,7 +1031,7 @@ UI_SIZE static void u1_build_shift_map(void)
     ui_mode_knob_overlay(&g_ui_dl, t, g_u1_knob_slots, -1, 0, 0, NULL, NULL);
 }
 
-UI_SIZE void ui_build(void)
+UI_SIZE static void ui_build(void)
 {
     uint32_t now = hal_millis();
 
@@ -1077,7 +1074,6 @@ UI_SIZE void ui_build(void)
     /* Every screen ends with the same three hardware keys.  Page-specific
      * hints and key words are covered here, so nothing can invent a footer. */
     bt_footer(&g_ui_dl, ui_theme_bigtype());
-    g_ui_sig = bt_ui_sig();
 }
 
 UI_SIZE uint32_t ui_frame_sig(uint32_t now)
@@ -1097,7 +1093,6 @@ UI_SIZE uint32_t ui_frame_sig(uint32_t now)
 /* Chunked display-list transmitter: ui_send_start() opens the EVE frame and
  * ui_send_step() emits at most `max_cmds` per main-loop pass so keypad,
  * encoder and MIDI polling keep sub-millisecond cadence during redraws. */
-static uint32_t s_ui_sending_sig;
 static uint8_t s_ui_sending_active;
 static uint32_t s_ui_busy_since_ms;
 
@@ -1134,6 +1129,11 @@ UI_SIZE void ui_send_start(uint32_t sig)
         return;
     }
     s_ui_busy_since_ms = 0u;
+    /* Build only when EVE can accept a frame. The scheduler won't start
+     * another while streaming. Keep the pre-build signature so invalidations
+     * during drawing or any subsequent transfer chunk survive completion. */
+    g_ui_sent_sig = sig;
+    ui_build();
 #ifdef SIM_BUILD
     fprintf(stderr, "ui: frame dl_words=%u dl_bytes=%u cmds=%d page=%d\n",
             (unsigned)ui_dl_eve_entries(&g_ui_dl),
@@ -1141,8 +1141,10 @@ UI_SIZE void ui_send_start(uint32_t sig)
             g_ui_dl.count, g_ui_ctx.page);
 #endif
     ui_backend_hal_begin(&g_ui_dl);
-    if (!ui_backend_hal_active()) return;
-    s_ui_sending_sig = sig;
+    if (!ui_backend_hal_active()) {
+        g_ui_sent_sig = 0u;
+        return;
+    }
     s_ui_sending_active = 1u;
 }
 
@@ -1154,6 +1156,7 @@ UI_SIZE int ui_send_step(int max_cmds)
     if (!g_display_ok || !g_ui_ok) {
         ui_backend_hal_abort();
         s_ui_sending_active = 0u;
+        g_ui_sent_sig = 0u;
         return -1;
     }
     if (!ui_backend_hal_step(&g_ui_dl, max_cmds)) {
@@ -1161,8 +1164,10 @@ UI_SIZE int ui_send_step(int max_cmds)
     }
     s_ui_sending_active = 0u;
     hal_eve_cmd_get_status(&st);
-    if (st.error) return -1;
-    g_ui_sent_sig = s_ui_sending_sig;
+    if (st.error) {
+        g_ui_sent_sig = 0u;
+        return -1;
+    }
     return 1;
 }
 

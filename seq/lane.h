@@ -186,6 +186,10 @@ void seq_lane_pattern_release(seq_lane_pattern_t *p);
 typedef const seq_lane_step_t *(*seq_lane_source_fn)(void *user,
         const seq_lane_pattern_t *p, int lane, int step, int *handled);
 void seq_lane_set_source(seq_lane_source_fn fn, void *user);
+/* Opt in only when a cell at a page boundary starts a contiguous row
+ * of SEQ_LANE_STEPS cells, or NULL means the entire row is missing. */
+void seq_lane_set_paged_source(seq_lane_source_fn fn, void *user);
+int seq_lane_any_on(const seq_lane_pattern_t *p);
 
 /* The one legal way to address a cell above page 0.  `step` is clamped to
  * 0..SEQ_LANE_MAX_STEPS-1 and a missing grant falls back to page 0, so a

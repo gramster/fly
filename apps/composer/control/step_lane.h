@@ -6,12 +6,8 @@
  * 16-step page at a time and the sequencer's pattern length follows STEPS,
  * so "1..infinity" is the core's 256-step cap.
  *
- * The pad grid is the lane grid (8 rows x 16 columns of pads, one page of
- * the pattern at a time) and the 3x5 dial board edits either the new-step
- * defaults (Brush: no pad selected) or exactly one step (Step Lock: a pad
- * selected with a hold or Shift+tap).  Nothing else on this page touches
- * the pads: the old pitch grid, audition keyboard, chord entry and
- * hold-column velocity views are gone.
+ * The dial board edits the brush, a held trigger, or one or more locked
+ * triggers. Both LANES and PIANO map pad gestures to stored lane cells.
  *
  * Storage is this module's SDRAM lane view (`s_lane`) backed directly by
  * `proj_pattern_t.lanes` (the sequencer's authoritative lane storage).
@@ -108,7 +104,18 @@ typedef struct {
     uint8_t playhead;
     int8_t sel_lane;               /* -1 = Brush                          */
     int16_t sel_step;              /* 0..STEP_MAX_STEPS-1 (256 > int8)    */
+    /* The focus supplies the displayed values. Other members are packed
+     * (step * STEP_LANES + lane), in selection order, on the visible grid. */
+    uint16_t others[STEP_LANES * STEP_PAGE_STEPS - 1];
+    uint8_t n_others;
+    uint8_t preview, turned;
+    int8_t saved_lane;
+    int16_t saved_step;
 } step_lane_track_t;
+
+void step_lane_end_preview(int track);
+int step_lane_turn_group(int track, proj_pattern_t *pat, int param,
+                         int detents, int shift, int is_sample, int apply);
 
 void step_lane_init(void);
 step_lane_track_t *step_lane_track(int track);
@@ -136,11 +143,11 @@ int step_lane_set(int track, proj_pattern_t *pat, int param, int value,
                   int is_sample);
 /* Update only the track's sample brush (1..64) without altering existing steps. */
 void step_lane_set_sample_brush(int track, int slot_1based);
-/* Tap: place with the brush defaults when empty, erase when present.
+/* Tap: place with the displayed values when empty, erase when present.
  * Returns 1 placed, 2 erased, 0 no-op. */
 int step_lane_tap(int track, proj_pattern_t *pat, int lane, int step,
                   int is_sample);
-/* Pad gesture (tap places/erases, hold >= 350 ms selects, a second pad on
+/* Pad gesture (tap places/erases, turn while down edits, hold >= 350 ms without turning selects, a second pad on
  * the same lane paints).  The callback runs before each mutation so the app
  * can snapshot the pattern for undo.  Returns 1 placed, 2 erased, 3 selected,
  * 0 nothing. */
@@ -151,6 +158,7 @@ typedef struct {
     uint8_t paint;          /* 1 place, 2 erase */
     int8_t lane;            /* pad row (the lane in LANES view)        */
     int16_t col;            /* absolute step index (0..STEP_MAX_STEPS-1) */
+    uint8_t pressed_note;
     uint8_t pair;           /* a second note pad is held: link pending */
     int8_t lane2;
     int16_t col2;
@@ -307,6 +315,7 @@ typedef struct {
     char range[12];               /* PIANO: "C3-G3"                       */
     uint8_t lock_col[STEP_PAGE_STEPS];
     int8_t play_col;              /* -1 when stopped / not on this page   */
+    uint16_t selected_cols;
     int8_t sel_col;
     int8_t sel_lane;
     step_page_cell_t cell[15];

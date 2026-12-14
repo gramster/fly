@@ -108,7 +108,7 @@ int engine_persist_read_engn(engine_t *e, const void *data, size_t size)
         track_idx = th->track_idx;
         if (track_idx >= ENGINE_MAX_TRACKS) track_idx = t;
         type = th->engine_type;
-        if (type >= engine_type_count()) type = 0u;
+        if (type == ENGINE_ID_RETIRED || type >= engine_type_count()) type = 0u;
         poly = th->polyphony;
         if (poly < 1 || poly > ENGINE_MAX_VOICES) poly = 8;
         para = th->paraphonic ? 1 : 0;
@@ -170,7 +170,7 @@ int engine_patch_load(engine_t *e, int track, const void *buf, size_t len)
             off += sizeof(engn_track_header_t);
 
             type = th->engine_type;
-            if (type >= engine_type_count()) type = 0u;
+            if (type == ENGINE_ID_RETIRED || type >= engine_type_count()) type = 0u;
             poly = th->polyphony;
             if (poly < 1 || poly > ENGINE_MAX_VOICES) poly = 8;
             para = th->paraphonic ? 1 : 0;

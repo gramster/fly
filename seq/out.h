@@ -18,7 +18,6 @@ typedef struct {
     uint8_t active;
     uint8_t has_last;
     uint8_t last_note;
-    uint8_t pending;    /* the note-on is deferred behind a steal fade (BUG_HUNT P5) */
     int16_t last_cents;
     int16_t bend;       /* LANE PITCH automation offset, cents */
 } seq_out_lane_t;

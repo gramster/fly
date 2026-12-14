@@ -557,7 +557,16 @@ UI_SIZE void u8_sound_param_sink(void *user, int track, int id, float value)
     (void)user;
     if (track < 0 || track >= PROJ_TRACKS) return;
     proj_mark_dirty();
+#ifdef MOTH_MODULES
+    /* Extended controls already updated the plugin track state. MIDI
+     * channel/port edits must never become CC 16/17 on external gear. */
+    if (id >= ENGINE_MAX_PARAMS) return;
+#endif
     push_param(track, id, value);
+#ifdef MOTH_MODULES
+    if (proj_get()->track[track].engine == ENGINE_ID_MIDI ||
+        g_engine.tracks[track].type == ENGINE_ID_MIDI) return;
+#endif
     if (id >= 0) {
         const engine_vtable_t *vt = engine_type(g_engine.tracks[track].type);
         if (vt && id < (int)vt->param_count &&
@@ -724,7 +733,7 @@ UI_SIZE void u8_sound_voice_sink(void *user, int track, int mode)
     memset(&c, 0, sizeof c);
     c.type = CMD_VOICE_MODE;
     c.scope = (uint8_t)track;
-    c.a = (uint16_t)(mode ? 1 : 0);
+    c.a = (uint16_t)mode;
     if (cmd_push(&g_cmd, &c) != 0) g_drops++;
 }
 

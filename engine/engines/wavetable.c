@@ -2,6 +2,17 @@
 #include "rt/fastmath.h"
 #include "../dsp.h"
 #include "../ram.h"
+#ifdef MOTH_MODULES
+#undef ENGINE_RAMFUNC
+#undef ENGINE_RAMFUNC_HI
+#undef ENGINE_RAMCODE_HI
+#define ENGINE_RAMFUNC __attribute__((section(".moth_wt"), noinline))
+#define ENGINE_RAMFUNC_HI ENGINE_RAMFUNC
+#define ENGINE_RAMCODE_HI __attribute__((section(".moth_wt")))
+#define MODULE_VOICE ENGINE_RAMFUNC
+#else
+#define MODULE_VOICE
+#endif
 #include "../osc_table.h"
 #include "../env_ext.h"
 #include "../env_curve.h"
@@ -664,7 +675,7 @@ static ENGINE_RAMCODE_HI void wt_env_tail(wt_voice_t *v, uint32_t frames,
     }
 }
 
-static void wt_voice_init(void *state, float sample_rate, uint32_t seed)
+static MODULE_VOICE void wt_voice_init(void *state, float sample_rate, uint32_t seed)
 {
     wt_voice_t *v = state;
 
@@ -675,7 +686,7 @@ static void wt_voice_init(void *state, float sample_rate, uint32_t seed)
     dsp_rng_seed(&v->rng, seed);
 }
 
-static void wt_note_on(void *state, const void *track_cache,
+static MODULE_VOICE void wt_note_on(void *state, const void *track_cache,
                        const float *p, int note, float velocity, int16_t cents)
 {
     wt_voice_t *v = state;
@@ -724,7 +735,7 @@ static void wt_note_on(void *state, const void *track_cache,
 /* Block-rate pitch (glide): re-derive the base frequencies and scale
  * the running phase increments by the ratio.  The envelopes, the wavetable
  * position and the phases are untouched, so a glide never retriggers. */
-static void wt_retune(void *state, int note, int16_t cents)
+static MODULE_VOICE void wt_retune(void *state, int note, int16_t cents)
 {
     wt_voice_t *v = state;
     float mul = cents ? dsp_lut_exp2((float)cents * (1.0f / 1200.0f))
@@ -752,7 +763,7 @@ static void wt_retune(void *state, int note, int16_t cents)
     v->inc_s = (uint32_t)((float)v->inc_s * ratio);
 }
 
-static void wt_note_off(void *state, const float *p, int note)
+static MODULE_VOICE void wt_note_off(void *state, const float *p, int note)
 {
     wt_voice_t *v = state;
     const wt_track_cache_t *c = v->xc;
@@ -787,7 +798,7 @@ static void wt_note_off(void *state, const float *p, int note)
  * never in render.  The full path runs on note-ons and param changes (the
  * epoch moved); the steady path only steps the envelopes. */
 static __attribute__((optimize("O2")))
-void wt_prepare_full(void *state, uint32_t frames, const float *p, uint32_t epoch)
+MODULE_VOICE void wt_prepare_full(void *state, uint32_t frames, const float *p, uint32_t epoch)
 {
     wt_voice_t *v = state;
     int t1 = (int)(p[WT_O1_TABLE] + 0.5f);
@@ -1779,9 +1790,9 @@ ATTR static void NAME(void *state, float *restrict out,                       \
 }
 
 WT_LOOP(wt_free_fallback, 0, ENGINE_RAMFUNC)
-WT_LOOP(wt_sync, 1, ENGINE_FLASHFUNC)
-WT_LOOP(wt_ring, 2, ENGINE_FLASHFUNC)
-WT_LOOP(wt_xfm,  3, ENGINE_FLASHFUNC)
+WT_LOOP(wt_sync, 1, MODULE_VOICE)
+WT_LOOP(wt_ring, 2, MODULE_VOICE)
+WT_LOOP(wt_xfm,  3, MODULE_VOICE)
 
 #if WT_M7
 /* FREE unison with both frame crossfades engaged (e.g. Moog House).
@@ -1874,7 +1885,7 @@ ENGINE_RAMFUNC static void wt_block(void *state, float *restrict out,
 
 /* ------------------------------------------------------------ bookkeeping --- */
 
-static float wt_level(const void *state)
+static MODULE_VOICE float wt_level(const void *state)
 {
     const wt_voice_t *v = state;
 

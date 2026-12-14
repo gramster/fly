@@ -475,8 +475,7 @@ static int test_cond_gen_audio(void)
     return 0;
 }
 
-/* BUG_HUNT P5: a lane note that has to steal a voice (its engine handle is 0
- * until the steal fade ends) must still be released by its OFF. */
+/* A deferred note must survive the old lane's OFF and respect its own. */
 static int test_stolen_lane_note_released(void)
 {
     proj_project_t *p = proj_get();
@@ -493,8 +492,16 @@ static int test_stolen_lane_note_released(void)
     off2 = on2; off2.flags = SEQ_EVF_OFF;
     seq_apply_event_state(&s_engine, &on1, &s_out);
     engine_render_raw(&s_engine, l, r, BLK);
-    seq_apply_event_state(&s_engine, &on2, &s_out);     /* steals: deferred, no handle */
+    seq_apply_event_state(&s_engine, &on2, &s_out);     /* reserve lane 2 */
+    uint32_t reserved = s_out.lane[0][1].handle;
+    on1.flags = SEQ_EVF_OFF;
+    seq_apply_event_state(&s_engine, &on1, &s_out); /* stale OFF during fade */
     for (b = 0; b < 60; b++) engine_render_raw(&s_engine, l, r, BLK);   /* fade ends, note 67 sounds */
+    if (!engine_voice_alive(&s_engine, reserved) ||
+        s_engine.voices[reserved & 0xffffu].note != 67) {
+        puts("lane-audio: FAIL stale OFF cancelled replacement");
+        return 1;
+    }
     seq_apply_event_state(&s_engine, &off2, &s_out);
     for (b = 0; b < 1500; b++) engine_render_raw(&s_engine, l, r, BLK); /* release tail */
     for (b = 0; b < 8; b++) {
@@ -564,10 +571,64 @@ static int test_restart_fires_step_zero(void)
     return 0;
 }
 
+static int test_mono_ratchets(void)
+{
+    float l[BLK], r[BLK];
+    seq_event_t hit = {0};
+    setup(proj_get());
+    engine_set_type(&s_engine, 0, engine_type_find("wavetable"));
+    engine_set_polyphony(&s_engine, 0, 1);
+    hit.lane = 1;
+    hit.note = 60;
+    hit.velocity = 100;
+    uint32_t last = ENGINE_VOICE_NONE;
+    for (int i = 0; i < 8; ++i) {
+        hit.flags = SEQ_EVF_ON | (i ? SEQ_EVF_RATCHET : 0);
+        seq_apply_event_state(&s_engine, &hit, &s_out);
+        uint32_t h = s_out.lane[0][0].handle;
+        if (!engine_voice_alive(&s_engine, h) || h == last ||
+            s_engine.active_voices != 1 || s_engine.steals || s_engine.rejected) {
+            puts("lane-audio: FAIL ratchet did not reuse mono capacity");
+            return 1;
+        }
+        last = h;
+        engine_render_raw(&s_engine, l, r, BLK);
+        hit.flags = SEQ_EVF_OFF | (i < 7 ? SEQ_EVF_RATCHET : 0);
+        seq_apply_event_state(&s_engine, &hit, &s_out);
+        /* Alternate same-block retriggers with fully rendered gaps. */
+        if (i % 2 == 1 && i < 7) {
+            for (int b = 0; b < 6; ++b) engine_render_raw(&s_engine, l, r, BLK);
+            if (s_engine.active_voices) return 1;
+        }
+    }
+    return !engine_voice_alive(&s_engine, last) ||
+           !s_engine.voices[last & 0xffffu].releasing ||
+           s_engine.voices[last & 0xffffu].fade_step > 0.f;
+}
+
+static int test_lane_scan(void)
+{
+    seq_lane_pattern_t p;
+    seq_lane_pattern_defaults(&p);
+    if (seq_lane_pattern_resize(&p, 33) != 33) return 1;
+    seq_lane_step_t *last = seq_lane_cell(&p, 7, 32);
+    if (!last) return 1;
+    last->flags |= SEQ_LANE_FLAG_ON;
+    if (!seq_lane_any_on(&p)) return 1;
+    p.steps = 32;
+    if (seq_lane_any_on(&p)) return 1;
+    p.steps = 33;
+    seq_lane_pattern_t stale = p;
+    seq_lane_pattern_release(&p);
+    return seq_lane_any_on(&stale);
+}
+
 int main(void)
 {
     int fails = 0;
 
+    fails += test_lane_scan();
+    fails += test_mono_ratchets();
     fails += test_stolen_lane_note_released();
     fails += test_restart_fires_step_zero();
 

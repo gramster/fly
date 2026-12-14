@@ -330,7 +330,7 @@ static const mod_pin_t *kd_pin(const modv_view_t *v, int src, int di)
 {
     int slot = mod_view_pin_slot(v, src, di);
 
-    return slot >= 0 ? &v->vm.pin[v->track][slot] : NULL;
+    return slot >= 0 ? &v->vm.pin[slot] : NULL;
 }
 
 static int kd_sink(void *user, int track, int kind, int index, int a, int b,

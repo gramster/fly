@@ -23,3 +23,11 @@ third-party material under its own licence.
 
 `sdk/` is the separate moth-sdk project (MIT).  Its own third-party notices
 are in `sdk/THIRD_PARTY.md`.
+
+## Polyend synth plugin ABI
+
+`apps/composer/plugins/psyn_plugin.h` is the public header from
+`synth-plugin-sdk/include/psyn/psyn_plugin.h` at Tracker CE revision
+`32c72d39038cba347b3a7f8458779e7ae0a70c4e`. See Part 1 of
+[the upstream license](licenses/TrackerCE.txt). The factory synth binaries
+have a separate license and are omitted from the repository and kit.

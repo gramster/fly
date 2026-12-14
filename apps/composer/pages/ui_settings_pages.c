@@ -14,7 +14,14 @@
 #include "seq/harmony/scales.h"
 #if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
 #include "hal_cpu.h"
+#include "hal_knobs15.h"
+#include "mapping.h"
+extern composer_knob_wake_stats_t g_u1_wake_stats;
 #include "hal_time_imx.h"
+#include "engine/modules.h"
+#include "../plugins/psyn.h"
+extern engine_t g_engine;
+extern volatile uint32_t g_guard_count;
 #endif
 #if defined(COMPOSER_PERF_DIAG) && (defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS))
 #include "play_hal.h"
@@ -494,7 +501,7 @@ static void system_info_draw(ui_ctx_t *c)
     for (int i = 0; i < (int)(sizeof s_system_info / sizeof s_system_info[0]);
          i++) {
         int x = UI_MODE_X + (i / 2) * 146;
-        int y = 124 + (i % 2) * 44;
+        int y = 114 + (i % 2) * 28;
 
         row_value(c, &s_system_info[i], val, sizeof val);
         ui_mode_copy_fit(val, sizeof val, val, UI_FONT_BT_11, 140);
@@ -503,7 +510,28 @@ static void system_info_draw(ui_ctx_t *c)
         gfx_text(c->dl, x, y + 12, UI_FONT_BT_11, t->ink, val, UI_ROLE_INK);
     }
 #if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
-    gfx_text(c->dl, UI_MODE_X, 202, UI_FONT_BT_11, t->ink, cpu, UI_ROLE_INK);
+    gfx_text(c->dl, UI_MODE_X, 170, UI_FONT_BT_11, t->ink, cpu, UI_ROLE_INK);
+    /* Keep panel ADC diagnostics when no synth is selected. */
+    int tr = ui_mode_clamp(c->track, 0, MIDI_IO_TRACKS - 1);
+    const engine_track_t *track = &g_engine.tracks[tr];
+    if (track->type >= ENGINE_ID_PLUGIN && track->type < ENGINE_ID_MIDI) {
+        ui_snprintf(cpu, sizeof cpu, "T%02d %u/%u  POOL %u  %u CYC/FRAME",
+                    tr + 1, (unsigned)track->active, (unsigned)track->polyphony,
+                    (unsigned)engine_module_voice_limit[track->type],
+                    psyn_cycles_per_frame(track->type));
+    } else {
+        int slot = hal_knobs15_slot(0);
+        ui_snprintf(cpu, sizeof cpu, "K1 ADC %u/%u  LAST K%u",
+                (unsigned)hal_knobs15_get_raw(slot, 0),
+                (unsigned)hal_knobs15_get_raw(slot, 1),
+                (unsigned)(g_u1_wake_stats.last_knob + 1));
+    }
+    gfx_text(c->dl, UI_MODE_X, 184, UI_FONT_BT_9, t->ink, cpu, UI_ROLE_INK);
+    ui_snprintf(cpu, sizeof cpu, "V %u/%u  STEAL %u  REJ %u  CUT %u",
+                (unsigned)g_engine.active_voices, (unsigned)g_engine.max_voices,
+                (unsigned)g_engine.steals, (unsigned)g_engine.rejected,
+                (unsigned)g_guard_count);
+    gfx_text(c->dl, UI_MODE_X, 196, UI_FONT_BT_9, t->ink, cpu, UI_ROLE_INK);
 #endif
 #endif
 }

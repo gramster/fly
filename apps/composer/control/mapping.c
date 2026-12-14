@@ -181,19 +181,21 @@ int composer_is_sample_track(int track_type)
 
 int composer_picker_engine_count(void)
 {
-    return engine_type_count();
+    int n = engine_type_count();
+    return n - (n > ENGINE_ID_RETIRED);
 }
 
 int composer_picker_engine_at(int picker_idx)
 {
-    if (picker_idx < 0 || picker_idx >= engine_type_count()) return 0;
-    return picker_idx;
+    if (picker_idx < 0 || picker_idx >= composer_picker_engine_count()) return 0;
+    return picker_idx + (picker_idx >= ENGINE_ID_RETIRED);
 }
 
 int composer_picker_engine_index(int engine_idx)
 {
     if (engine_idx < 0 || engine_idx >= engine_type_count()) return 0;
-    return engine_idx;
+    if (engine_idx == ENGINE_ID_RETIRED) return 0;
+    return engine_idx - (engine_idx > ENGINE_ID_RETIRED);
 }
 
 const char *composer_engine_display_name(int engine_idx)
@@ -2212,7 +2214,8 @@ static void render_step_leds(const composer_ui_state_t *st,
             int on = (pad & 0x0Fu) != 0u;
             int lock = (pad & STEP_PAD_LOCKED) != 0u ||
                        (!piano && ((st->step_lock_mask[r] >> c) & 1u));
-            int selected = (st->step_held_row == r && st->step_held_col == c);
+            int selected = (pad & STEP_PAD_SELECTED) ||
+                           (st->step_held_row == r && st->step_held_col == c);
             int play_col = (c == st->step_playhead_col);
 
             if (rf & STEP_ROW_DEAD) {

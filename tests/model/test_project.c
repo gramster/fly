@@ -191,7 +191,12 @@ static void test_save_load(void)
         seq_lane_pattern_sanitise(ln);
     }
 
+    p->track[0].voice_mode = 0;
+    p->track[1].voice_mode = 1;
+    p->track[2].voice_mode = 2;
+    p->track[3].voice_mode = 4;
     memcpy(copy, p, sizeof *copy);
+    p->track[0].voice_mode = 255; /* Invalid mode falls back to legacy poly. */
     /* The load sanitises lanes: the retired interp byte is zeroed and a junk
      * RES falls back to the default (0); a valid RES is kept. */
     {
@@ -1626,6 +1631,30 @@ static void test_legacy_pattern_import(void)
     proj_set_session(NULL);
 }
 
+static void test_plugin_roundtrip(void)
+{
+    static uint8_t file[1024 * 1024];
+    static engine_vtable_t plugin;
+    proj_project_t *p = proj_get();
+    plugin = *engine_type(ENGINE_ID_FM);
+    plugin.name = "test synth";
+    CHECK(engine_register(ENGINE_ID_RETIRED, &plugin) < 0, "retired id stays reserved");
+    CHECK(engine_register(ENGINE_ID_PLUGIN, &plugin) == 0, "register synth descriptor");
+    CHECK(engine_register(ENGINE_ID_PLUGIN + 1, &plugin) < 0, "reject duplicate names");
+    proj_init(p);
+    p->track[0].type = p->track[0].engine = ENGINE_ID_PLUGIN;
+    p->track[0].param_count = 1;
+    p->track[0].param[0] = 0.25f;
+    p->track[1].type = p->track[1].engine = ENGINE_ID_RETIRED;
+    size_t n = project_file_save(NULL, p, file, sizeof file);
+    proj_init(p);
+    CHECK(n && project_file_load(NULL, p, file, n) > 0, "reload with unloaded synth");
+    CHECK(p->track[0].engine == ENGINE_ID_PLUGIN && p->track[0].param[0] == 0.25f,
+          "plugin id and parameter survive");
+    CHECK(p->track[1].engine == ENGINE_ID_WAVETABLE && p->track[1].type == 0,
+          "retired engine still restores as wavetable");
+}
+
 int main(void)
 {
     test_model();
@@ -1648,6 +1677,7 @@ int main(void)
     test_load_errors();
     test_join_chunks();
     test_legacy_pattern_import();
+    test_plugin_roundtrip();
 
     printf("project model: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

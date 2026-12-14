@@ -215,6 +215,9 @@ static uint32_t g_seed = 1u;
 /* Writer = control thread (command sink), reader = UI thread.  The audio
  * block only reads configuration and writes g_run. */
 static _Atomic uint32_t g_view_seq;
+/* The control writer publishes this once per edit. Audio and block prep
+ * can skip idle matrices without fetching all 16 counts from SDRAM. */
+static _Atomic uint32_t g_active_tracks;
 
 /* ---------------------------------------------------------------- helpers -- */
 
@@ -270,6 +273,10 @@ static void cfg_wr_begin(void)
 
 static void cfg_wr_end(void)
 {
+    uint32_t mask = 0;
+    for (int t = 0; t < MOD_TRACKS; ++t)
+        if (g_cfg.npins[t]) mask |= 1u << t;
+    atomic_store_explicit(&g_active_tracks, mask, memory_order_release);
     atomic_fetch_add_explicit(&g_view_seq, 1u, memory_order_release);
 }
 
@@ -281,6 +288,7 @@ static int track_ok(int track)
 static int dest_valid(int dest)
 {
     if (dest >= 0 && dest < ENGINE_MAX_PARAMS) return 1;
+    if (dest >= (int)MOD_DEST_EXT_BASE && dest < (int)MOD_DEST_COUNT) return 1;
     if (dest >= (int)MOD_DEST_MIX_BASE &&
         dest < (int)MOD_DEST_MIX_BASE + MOD_DEST_MIX_COUNT) return 1;
     if (dest >= (int)MOD_DEST_FX_BASE &&
@@ -608,6 +616,7 @@ MOD_COLD void mod_defaults(void)
     int t, i;
 
     memset(&g_cfg, 0, sizeof g_cfg);
+    atomic_store_explicit(&g_active_tracks, 0, memory_order_release);
     for (t = 0; t < MOD_TRACKS; t++) {
         for (i = 0; i < MOD_PINS_PER_TRACK; i++) {
             g_cfg.pin[t][i].src = (uint8_t)MOD_SRC_NONE;
@@ -905,10 +914,11 @@ static float pin_curve(float u, int curve)
 void mod_eval_track(int track, float out[MOD_DEST_COUNT])
 {
     float src[MOD_SRC_COUNT];
-    int i, d;
+    uint8_t touched[MOD_PINS_PER_TRACK];
+    int i, n = 0;
 
     if (!out) return;
-    for (d = 0; d < (int)MOD_DEST_COUNT; d++) out[d] = 0.0f;
+    memset(out, 0, MOD_DEST_COUNT * sizeof *out);
     if (!track_ok(track)) return;
     mod_drain_pending();
 
@@ -974,9 +984,14 @@ void mod_eval_track(int track, float out[MOD_DEST_COUNT])
         if (mod_pin_polarity(p) == MOD_POL_UNI) u = 0.5f * (u + 1.0f);
         c = pin_curve(u, mod_pin_curve(p));
         out[p->dest] += c * ((float)p->depth * (1.0f / 100.0f));
+        touched[n++] = p->dest;
     }
-    for (d = 0; d < (int)MOD_DEST_COUNT; d++)
+    /* Clamp after summing, never between pins. A duplicate destination
+     * simply gets the same idempotent clamp twice. */
+    for (i = 0; i < n; ++i) {
+        unsigned d = touched[i];
         out[d] = flushf(clampf(out[d], -1.0f, 1.0f));
+    }
 }
 
 float mod_source(int track, int src)
@@ -1010,6 +1025,10 @@ static int mod_nparams(int type)
     int i, n = 0;
 
     if (!vt) return 0;
+#ifdef MOTH_MODULES
+    const module_mod_map_t *map = engine_module_mod_map(type);
+    if (map) return map->count;
+#endif
     for (i = 0; i < (int)vt->param_count && i < ENGINE_MAX_PARAMS; i++)
         if (vt->param_info[i].kind != ENGINE_PARAM_DISCRETE) n++;
     return n;
@@ -1022,6 +1041,11 @@ static int mod_param_at(int type, int index)
     int i;
 
     if (!vt || index < 0) return -1;
+#ifdef MOTH_MODULES
+    /* The plugin descriptor array also contains the extension controls. */
+    const module_mod_map_t *map = engine_module_mod_map(type);
+    if (map) return index < map->count ? map->id[index] : -1;
+#endif
     for (i = 0; i < (int)vt->param_count && i < ENGINE_MAX_PARAMS; i++) {
         if (vt->param_info[i].kind == ENGINE_PARAM_DISCRETE) continue;
         if (index-- == 0) return i;
@@ -1043,6 +1067,9 @@ int mod_dest_id(int type, int index)
     n = mod_nparams(type);
     if (index < n) {
         pi = mod_param_at(type, index);
+#ifdef MOTH_MODULES
+        if (pi >= ENGINE_MAX_PARAMS) return (int)mod_plugin_dest(pi);
+#endif
         return pi >= 0 ? (int)vt->param_info[pi].id : (int)MOD_DEST_NONE;
     }
     index -= n;
@@ -1135,6 +1162,17 @@ MOD_COLD int mod_dest_index(int type, int dest_id)
     int n;
 
     if (!vt || dest_id < 0 || dest_id >= (int)MOD_DEST_COUNT) return -1;
+#ifdef MOTH_MODULES
+    /* Lookup by parameter identity so reordering lanes never retargets pins. */
+    if (dest_id < ENGINE_MAX_PARAMS || dest_id >= (int)MOD_DEST_EXT_BASE) {
+        const module_mod_map_t *map = engine_module_mod_map(type);
+        if (map) {
+            for (unsigned i = 0; i < map->count; ++i)
+                if (mod_plugin_dest(map->id[i]) == (unsigned)dest_id) return i;
+            return -1;
+        }
+    }
+#endif
     if (dest_id < ENGINE_MAX_PARAMS) {
         if (type < MOD_IDX_TYPES) {
             if (!s_didx_ready[type]) didx_build(type, vt);
@@ -1171,20 +1209,14 @@ int mod_pin_active(int track, int engine_type, int slot)
     p = &g_cfg.pin[track][slot];
     if (!mod_pin_used(p) || mod_pin_muted(p)) return 0;
     if (!dest_valid(p->dest)) return 0;
-    if (p->dest < ENGINE_MAX_PARAMS)
+    if (p->dest < ENGINE_MAX_PARAMS || p->dest >= MOD_DEST_EXT_BASE)
         return mod_dest_index(engine_type, (int)p->dest) >= 0;
     return 1;
 }
 
 MOD_RAMFUNC uint16_t mod_active_track_mask(void)
 {
-    uint16_t mask = 0u;
-    int t;
-
-    for (t = 0; t < MOD_TRACKS; t++) {
-        if (g_cfg.npins[t] > 0u) mask |= (uint16_t)(1u << t);
-    }
-    return mask;
+    return (uint16_t)atomic_load_explicit(&g_active_tracks, memory_order_acquire);
 }
 
 static int pin_take_slot(int track, int slot)
@@ -1325,7 +1357,19 @@ MOD_COLD static int mod_cmd_pin(int track, int kind, int index, int a, int b,
         if (!dest_valid(b)) return MOD_ERR;
         return mod_pin_set(track, index, a, b, (int)dep);
     }
-    if (index == 0x7F || index == 0xFF) {
+    /* PAD SET and successive turns can all be waiting in the same
+     * command queue. Resolve the route and accumulate at consumption. */
+    if (kind == MOD_CMD_PIN_NUDGE) {
+        if (a < 0 || a >= MOD_SRC_COUNT || !dest_valid(b) || !isfinite(value))
+            return MOD_ERR;
+        for (at = 0; at < MOD_PINS_PER_TRACK; ++at) {
+            p = &g_cfg.pin[track][at];
+            if (p->src == a && p->dest == b) break;
+        }
+        if (at == MOD_PINS_PER_TRACK) return MOD_ERR;
+        value = clampf(value + p->depth, -100.f, 100.f);
+        kind = MOD_CMD_PIN_DEPTH;
+    } else if (index == 0x7F || index == 0xFF) {
         int i;
 
         at = -1;
@@ -1496,6 +1540,7 @@ MOD_COLD int mod_cmd_apply(int track, int kind, int index, int a, int b, float v
 {
     switch (kind) {
     case MOD_CMD_PIN_SET:
+    case MOD_CMD_PIN_NUDGE:
     case MOD_CMD_PIN_CLEAR:
     case MOD_CMD_PIN_MUTE:
     case MOD_CMD_PIN_DEPTH:
@@ -1592,23 +1637,35 @@ MOD_COLD void mod_track_preset_defaults(mod_track_preset_t *out)
     out->rnd.slew_ms = 0.0f;
 }
 
+static void track_copy(int track, mod_track_preset_t *out)
+{
+    memcpy(out->pin, g_cfg.pin[track], sizeof out->pin);
+    memcpy(out->lfo, g_cfg.lfo[track], sizeof out->lfo);
+    memcpy(out->env, g_cfg.env[track], sizeof out->env);
+    out->step = g_cfg.step[track];
+    out->rnd = g_cfg.rnd[track];
+}
+
 MOD_COLD int mod_track_export(int track, mod_track_preset_t *out)
 {
     int i;
 
     if (!track_ok(track) || !out) return MOD_ERR;
-    memset(out, 0, sizeof *out);
+    /* Same bounded seqlock as mod_view_get, for a single UI track. */
+    for (int attempt = 0; ; ++attempt) {
+        uint32_t seq = atomic_load_explicit(&g_view_seq, memory_order_acquire);
+        if (attempt < 8 && (seq & 1u)) continue;
+        track_copy(track, out);
+        atomic_thread_fence(memory_order_acquire);
+        if (attempt >= 8 || atomic_load_explicit(&g_view_seq, memory_order_relaxed) == seq)
+            break;
+    }
     for (i = 0; i < MOD_PINS_PER_TRACK; i++) {
-        out->pin[i] = g_cfg.pin[track][i];
         if (!mod_pin_used(&out->pin[i])) {
             out->pin[i].src = (uint8_t)MOD_SRC_NONE;
             out->pin[i].dest = (uint8_t)MOD_DEST_NONE;
         }
     }
-    memcpy(out->lfo, g_cfg.lfo[track], sizeof out->lfo);
-    memcpy(out->env, g_cfg.env[track], sizeof out->env);
-    out->step = g_cfg.step[track];
-    out->rnd = g_cfg.rnd[track];
     return MOD_OK;
 }
 

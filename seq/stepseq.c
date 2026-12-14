@@ -272,7 +272,7 @@ static void emit_event(seq_stepseq_t *ss, seq_emit_fn emit, void *user,
     out.length_ticks = e->length;
     out.lane = (uint8_t)(e->lane + 1u);   /* 1..8; 0 means "no lane" */
     out.flags = on ? (uint8_t)(SEQ_EVF_ON | e->flags)
-                   : (uint8_t)SEQ_EVF_OFF;
+                   : (uint8_t)(SEQ_EVF_OFF | (e->flags & SEQ_EVF_RATCHET));
     if (on) {
         out.lane_glide_ms = (uint16_t)((uint32_t)e->glide * 10u);
         out.lane_sample = e->sample;
@@ -363,6 +363,10 @@ static void ev_fire(seq_stepseq_t *ss, seq_emit_fn emit, void *user)
                 if (off) {
                     off->note = e.note;
                     off->length = 0;
+                    /* Gate intermediate hits. The last hit keeps the
+                     * instrument's normal release. */
+                    if (e.burst & SEQ_LANE_BURST_LEFT)
+                        off->flags = SEQ_EVF_RATCHET;
                 }
             }
             if ((e.burst & SEQ_LANE_BURST_LEFT) > 0u) {

@@ -44,12 +44,22 @@ void mod_view_read(int track, modv_view_t *out)
     const char *name;
 
     if (!out) return;
-    memset(out, 0, sizeof *out);
+    memset(out->slot, -1, sizeof out->slot);
+    out->npins = 0;
     if (track < 0 || track >= MOD_TRACKS) track = 0;
     out->track = track;
     out->engine_type = (p && track < PROJ_TRACKS)
         ? (int)p->track[track].type : 0;
-    mod_view_get(&out->vm);
+    mod_track_export(track, &out->vm);
+    for (int i = 0; i < MOD_PINS_PER_TRACK; ++i) {
+        const mod_pin_t *pin = &out->vm.pin[i];
+        if (!mod_pin_used(pin) || pin->src >= MOD_SRC_COUNT) continue;
+        out->npins++;
+        int dest = mod_dest_index(out->engine_type, pin->dest);
+        if (dest >= 0 && dest < (int)(sizeof out->slot / sizeof out->slot[0]) &&
+            out->slot[dest][pin->src] < 0)
+            out->slot[dest][pin->src] = (int8_t)i;
+    }
     out->n_dest = mod_dest_count(out->engine_type);
     vt = engine_type(out->engine_type);
     name = vt ? vt->name : "ENGINE";
@@ -65,15 +75,7 @@ int mod_view_send(int kind, int track, int index, int a, int b, float value)
 
 int mod_view_pin_slot(const modv_view_t *v, int src, int dest_index)
 {
-    int i;
-
-    if (!v || src < 0 || src >= MOD_SRC_COUNT || dest_index < 0) return -1;
-    for (i = 0; i < MOD_PINS_PER_TRACK; i++) {
-        const mod_pin_t *pin = &v->vm.pin[v->track][i];
-
-        if (!mod_pin_used(pin) || (int)pin->src != src) continue;
-        if (mod_dest_index(v->engine_type, (int)pin->dest) == dest_index)
-            return i;
-    }
-    return -1;
+    if (!v || (unsigned)src >= MOD_SRC_COUNT || (unsigned)dest_index >=
+        sizeof v->slot / sizeof v->slot[0]) return -1;
+    return v->slot[dest_index][src];
 }

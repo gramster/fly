@@ -483,6 +483,12 @@ int ui_sound_value_text(const ui_ctx_t *c, int pid, char *out, size_t cap)
     proj_track_t *tr = ui_sound_track_of(c);
 
     if (!out || cap == 0 || !tr || pid < 0) return -1;
+    if (tr->engine == ENGINE_ID_MIDI) {
+        int value = (int)ui_sound_value(c, pid);
+        if (pid == 0) ui_snprintf(out, cap, "%d", value);
+        else ui_snprintf(out, cap, "%s", value == 1 ? "USB" : value == 2 ? "DIN" : "BOTH");
+        return 0;
+    }
     if (ui_sound_drum_engine(ui_sound_engine_type_of(c)) &&
         drum_value_text(c, pid, ui_sound_value(c, pid), out, cap))
         return 0;
@@ -691,11 +697,9 @@ void ui_sound_board_slots(const ui_ctx_t *c, ui_knob_slot_t out[15])
         if (id == SND_EMPTY || id == SND_BLANK) continue;
         if (id == SND_VOICES) {
             ui_snprintf(lab, sizeof lab, "VOICES");
-            ui_snprintf(val, sizeof val, "%s",
-                        tr->voice_mode ? "MONO" : "POLY");
-            /* Two states: POLY at the bottom, MONO at the top. */
+            ui_snprintf(val, sizeof val, "%d", proj_voice_limit(tr->voice_mode));
             ui_knob_slot_set_range(&out[k], lab, val,
-                                   tr->voice_mode ? 1.0f : 0.0f, 0.0f, 1.0f,
+                                   (float)proj_voice_index(tr->voice_mode), 0.0f, 3.0f,
                                    k);
             continue;
         }
@@ -853,6 +857,9 @@ void ui_sound_board_slots(const ui_ctx_t *c, ui_knob_slot_t out[15])
         if (ui_sound_label_text(c, id, lab, sizeof lab) != 0) continue;
         if (ui_sound_value_text(c, id, val, sizeof val) != 0) val[0] = 0;
         pi = engine_param_info(tr->engine, id);
+#ifdef MOTH_MODULES
+        if (!pi) pi = psyn_control(tr->engine, id);
+#endif
         if (pi) {
             float lo = pi->min;
             float hi = pi->max;
@@ -896,7 +903,7 @@ void ui_sound_board_slots(const ui_ctx_t *c, ui_knob_slot_t out[15])
             out[k].flags |= UI_CELL_NO_RAND;
             continue;
         }
-        if (id == SND_XY || id == SND_ENV_TGT || id == SND_VOICES)
+        if (tr->engine == ENGINE_ID_MIDI || id == SND_XY || id == SND_ENV_TGT || id == SND_VOICES)
             out[k].flags |= UI_CELL_NO_RAND;
         if (ui_sound_drum_engine((int)tr->engine) && id == DRUM_PARAM_MODEL)
             out[k].flags |= UI_CELL_NO_RAND;
@@ -1131,6 +1138,9 @@ static void sg_start(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
     if (cur >= n) cur = n - 1;
     if (unassigned)
         ui_snprintf(ctx, sizeof ctx, "T%02d \xc2\xb7 PUSH TO SELECT", c->track + 1);
+    else if (tr && tr->engine != ENGINE_ID_MIDI)
+        ui_snprintf(ctx, sizeof ctx, "T%02d  SHIFT+TURN  VOICES %d",
+                    c->track + 1, proj_voice_limit(tr->voice_mode));
     else
         ui_snprintf(ctx, sizeof ctx, "T%02d", c->track + 1);
     bt_header(dl, t, "SOUND", ctx, c->playing != 0, false);
@@ -1198,7 +1208,7 @@ static void sg_presets(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
     for (i = 0; i < 5; i++) {
         int idx = (cur + row[i].dy) % n;
         int slot;
-        const preset_record_t *rec;
+        const char *label;
         uint32_t col;
         ui_role_t role;
         int f = row[i].font;
@@ -1208,9 +1218,14 @@ static void sg_presets(ui_dl_t *dl, const ui_theme_t *t, const ui_ctx_t *c)
         if (slot < 0) {
             ui_snprintf(hero, sizeof hero, "INIT");
         } else {
-            rec = preset_lib_get(bank, slot);
-            if (rec && rec->used && rec->name[0])
-                ui_sound_upper_name(rec->name, hero, sizeof hero);
+#ifdef MOTH_MODULES
+            label = preset_lib_label(bank, slot);
+#else
+            const preset_record_t *rec = preset_lib_get(bank, slot);
+            label = rec && rec->used ? rec->name : NULL;
+#endif
+            if (label && *label)
+                ui_sound_upper_name(label, hero, sizeof hero);
             else if (slot < PRESET_LIB_FACTORY)
                 ui_snprintf(hero, sizeof hero, "FAC %02d", slot + 1);
             else

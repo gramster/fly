@@ -51,6 +51,8 @@ midi_io_settings_t *midi_io_settings(void);
 void midi_io_settings_default(midi_io_settings_t *s);
 
 /* audio context: call for every sequencer event the engine receives. */
+/* Audio thread. Zero restores the ordinary mirror settings. */
+void midi_io_audio_route(int track, int channel, int port);
 void midi_io_audio_note(const seq_event_t *ev);
 
 /* Automation / UI CC out.  Audio context: pushes a lock-free event; the

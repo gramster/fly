@@ -307,7 +307,7 @@ def build():
             frame_descs.append(groups)
 
     # descriptors
-    body("static const wt_frame_t wt_frames[] = {")
+    body("static const wt_frame_t WT_FAST_DATA wt_frames[] = {")
     idx = 0
     spans = []      # per table: (first frame index, count)
     for ti, (tname, frames) in enumerate(TABLES):
@@ -325,7 +325,7 @@ def build():
                  % (tname, label, ", ".join(entries)))
     body("};\n")
 
-    body("const wt_table_t wt_tables[WT_TABLES] = {")
+    body("const wt_table_t WT_FAST_DATA wt_tables[WT_TABLES] = {")
     for ti, (tname, frames) in enumerate(TABLES):
         first, count = spans[ti]
         body("    { &wt_frames[%d], %d },    /* %s */"

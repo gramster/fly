@@ -39,6 +39,8 @@ own file. Both build from source without Polyend firmware.
 
 ## Install an upstream K66 release
 
+> For the experimental i.MX Play and Play+ builds with individual synth presets, plugin pages and MIDI Out tracks, see [i.MX setup](docs/IMX_RELEASE.md).
+
 > **Hardware compatibility:** **Polyend Play Rev 1** only (NXP MK66F18 ARM Cortex-M4F @ 180 MHz) — **not** Play Rev 2 (NXP i.MX RT) or Polyend Play+. The web flasher checks the chip first.
 
 Prebuilt firmware images (`moth-v*_p0_0xb1000.ppf`), the 1-page Quick-Start PDF,
@@ -51,7 +53,7 @@ the offline `MANUAL.html`, and `SHA256SUMS.txt` are published on
 2. Open the **[Moth Web Flasher](https://cliffordmanasseh.github.io/moth/)** in Chrome, Edge, or Brave.
 3. Drop the `.ppf` file, put your Play into USB update mode, click **Connect Play**, and click **Flash Firmware**.
 4. Power-cycle your Play to boot Moth.
-5. For the factory presets, copy `PRESET_W.BNK`, `PRESET_F.BNK` and `PRESET_D.BNK` from [`presets/banks/`](presets/banks/) to the top level of a FAT32 SD card. Do this before saving presets of your own, which go in the same files.
+5. For K66 factory presets, copy `PRESET_W.BNK`, `PRESET_F.BNK` and `PRESET_D.BNK` from [`presets/banks/`](presets/banks/) to the top level of a FAT32 SD card. Do this before saving presets of your own, which go in the same files.
 
 *(Or flash from the command line with `sdk/tools/play_flash.py` — see [Build the firmware](#build-the-firmware) below.)*
 

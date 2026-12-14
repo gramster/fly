@@ -499,9 +499,14 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
         if (st) step_lane_publish(st, tr, -1);
         return 1;
     }
+    step_lane_track_t *t = step_lane_track(tr);
+    /* Even a turn against a range limit must suppress tap-to-erase. */
+    if (t->preview) t->turned = 1;
+    int group = !t->preview && t->n_others && !step_param_info(knob)->global;
     value = step_lane_value(tr, 0, 0, knob);
     next = step_lane_step_value(knob, value, delta_steps, shift, is_sample);
-    if (next == value) return 0;
+    if (group ? !step_lane_turn_group(tr, pat, knob, delta_steps, shift, is_sample, 0)
+              : next == value) return 0;
     if (knob == STEP_PARAM_ZOOM) {
         /* ZOOM is a view; only a refine (zooming finer than the pattern's
          * step rate) or an empty pattern's new rate rewrites the pattern,
@@ -524,7 +529,9 @@ int ui_step_knob(ui_ctx_t *c, int knob, int delta_steps, int shift)
     }
     (void)lane;
     (void)step;
-    if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
+    if (group)
+        (void)step_lane_turn_group(tr, pat, knob, delta_steps, shift, is_sample, 1);
+    else if (!step_lane_set(tr, pat, knob, next, is_sample)) return 0;
     if (pat && s_env && s_env->sync_pattern) s_env->sync_pattern(tr);
     if (s_env && s_env->live_shape) s_env->live_shape(tr);
     if (st) step_lane_publish(st, tr, -1);

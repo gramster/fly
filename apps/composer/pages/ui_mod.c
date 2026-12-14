@@ -7,6 +7,7 @@
  *   rows 0..7       the visible window over the track's destination list
  *   A / B           scroll the window up / down
  *   tap             patch at +35 % and focus, or focus an existing pin
+ *   hold + turn     edit depth in MATRIX (Shift after pressing = coarse)
  *   Shift + tap     remove the pin
  *
  * OLED page 1 MATRIX (default): the labelled 8 x 8 grid.  Page 2 KNOBS:
@@ -77,6 +78,8 @@ typedef struct {
     int fsrc;
     int fdest;
     int page;
+    int held;              /* physical pad + 1, zero when scrolling */
+    int held_dest;         /* stable ID even before PIN_SET is consumed */
 } mod_state_t;
 
 static mod_state_t s UI_MOD_SDRAM;
@@ -114,7 +117,7 @@ static const mod_pin_t *focused_pin(void)
 {
     int slot = focused_slot();
 
-    return slot >= 0 ? &s.v.vm.pin[s.track][slot] : NULL;
+    return slot >= 0 ? &s.v.vm.pin[slot] : NULL;
 }
 
 static void copy_upper(char *dst, size_t cap, const char *src);
@@ -147,6 +150,8 @@ static void focus_cell(int src, int dest)
 static int scroll_by(int delta)
 {
     int old = s.scroll;
+
+    s.held = 0;
 
     s.scroll = clampi(s.scroll + delta, 0, dest_max_scroll());
     return s.scroll != old;
@@ -298,7 +303,7 @@ static void build_cell(int cell, char *vbuf, size_t cap, cell_info_t *ci)
     if (cell == 4) return;
 
     if (src <= MOD_SRC_L4) {
-        const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[s.v.track][src];
+        const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[src];
 
         if (cell == 5) {
             ci->label = "SHAPE"; ci->field = PF_SHAPE;
@@ -369,7 +374,7 @@ static void build_cell(int cell, char *vbuf, size_t cap, cell_info_t *ci)
     }
 
     if (src == MOD_SRC_E1 || src == MOD_SRC_E2) {
-        const mod_env_cfg_t *env = &s.v.vm.env[s.track][src - MOD_SRC_E1];
+        const mod_env_cfg_t *env = &s.v.vm.env[src - MOD_SRC_E1];
 
         if (cell == 5) {
             ci->label = "ATTACK"; ci->field = PF_ATTACK;
@@ -418,7 +423,7 @@ static void build_cell(int cell, char *vbuf, size_t cap, cell_info_t *ci)
     }
 
     if (src == MOD_SRC_STEP) {
-        const mod_step_cfg_t *step = &s.v.vm.step[s.track];
+        const mod_step_cfg_t *step = &s.v.vm.step;
 
         if (cell == 5) {
             ci->label = "SMOOTH"; ci->field = PF_SMOOTH;
@@ -445,7 +450,7 @@ static void build_cell(int cell, char *vbuf, size_t cap, cell_info_t *ci)
     }
 
     {
-        const mod_rand_cfg_t *rnd = &s.v.vm.rnd[s.track];
+        const mod_rand_cfg_t *rnd = &s.v.vm.rnd;
 
         if (cell == 5) {
             ci->label = "SLEW"; ci->field = PF_SLEW;
@@ -481,7 +486,7 @@ static int send_editor(int field, int raw)
         case PF_SHAPE:
             return send_cmd(MOD_CMD_LFO, lfo, MOD_LFO_P_SHAPE, raw, 0.0f);
         case PF_RATE:
-            if (s.v.vm.lfo[s.v.track][lfo].rate_mode == MOD_RATE_HZ)
+            if (s.v.vm.lfo[lfo].rate_mode == MOD_RATE_HZ)
                 return send_cmd(MOD_CMD_LFO, lfo, MOD_LFO_P_RATE_HZ, 0,
                                 (float)raw * 0.1f);
             return send_cmd(MOD_CMD_LFO, lfo, MOD_LFO_P_SYNC, raw, 0.0f);
@@ -596,7 +601,7 @@ static int field_default(int field, int *raw)
  * turn's direction, and a fine turn back across the boot rate stops on it. */
 static int apply_rate(const cell_info_t *ci, int delta, int shift, int reset)
 {
-    const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[s.v.track][s.fsrc];
+    const mod_lfo_cfg_t *lfo = &s.v.vm.lfo[s.fsrc];
     float def = mod_lfo_boot_rate_hz(s.fsrc), cur = lfo->rate_hz, hz;
     int ok;
 
@@ -716,15 +721,22 @@ static void row_label(int dest, char *out, size_t cap)
         copy_upper(out, cap, mod_dest_name(s.v.engine_type, dest));
 }
 
+static void matrix_header(char *left, size_t lcap, char *right, size_t rcap)
+{
+    if (s.held)
+        ui_snprintf(left, lcap, "T%02d // TURN FOR DEPTH", s.track + 1);
+    else
+        ui_snprintf(left, lcap, "T%02d %s // MOD MATRIX", s.track + 1,
+                    s.v.engine[0] ? s.v.engine : "ENGINE");
+    ui_snprintf(right, rcap, "SLOTS %d/16", s.v.npins);
+}
+
 static void draw_matrix(ui_ctx_t *c, const ui_theme_t *t)
 {
     char left[48], right[20], rname[32], cell[8];
     int rw, avail, row, col;
 
-    ui_snprintf(left, sizeof left, "T%02d %s // MOD MATRIX", s.track + 1,
-                s.v.engine[0] ? s.v.engine : "ENGINE");
-    ui_snprintf(right, sizeof right, "SLOTS %d/16",
-                (int)s.v.vm.npins[s.track]);
+    matrix_header(left, sizeof left, right, sizeof right);
     rw = gfx_text_w(UI_FONT_BT_9, right);
     avail = UI_MODE_RIGHT - rw - 10;
     ui_mode_copy_fit(left, (int)sizeof left, left, UI_FONT_BT_9, avail);
@@ -760,7 +772,7 @@ static void draw_matrix(ui_ctx_t *c, const ui_theme_t *t)
             int x = MX_GRID_X + col * MX_COL_W;
             int slot = dest < s.v.n_dest
                 ? mod_view_pin_slot(&s.v, col, dest) : -1;
-            const mod_pin_t *pin = slot >= 0 ? &s.v.vm.pin[s.track][slot] : NULL;
+            const mod_pin_t *pin = slot >= 0 ? &s.v.vm.pin[slot] : NULL;
             int focused = dest == s.fdest && col == s.fsrc;
 
             if (focused) {
@@ -869,6 +881,7 @@ void ui_mod_enter(ui_ctx_t *c)
 void ui_mod_set_track(int t)
 {
     if (t < 0 || t >= MOD_TRACKS || t == s.track) return;
+    s.held = 0;
     s.track = t;
     s.scroll = 0;
     s.fsrc = 0;
@@ -895,12 +908,16 @@ void ui_mod_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
     int dest;
 
     (void)vel;
-    if (!c || !down) return;
+    if (!c || col < 0 || col >= MOD_COLS || row < 0 || row >= MOD_ROWS) return;
+    int pad = 1 + row * MOD_COLS + col;
+    if (!down) {
+        if (s.held == pad) s.held = 0;
+        return;
+    }
     refresh();
-
-    if (col < 0 || col >= MOD_COLS || row < 0 || row >= MOD_ROWS) return;
     dest = s.scroll + row;
     if (dest >= s.v.n_dest) return;
+    s.held = 0;
     focus_cell(col, dest);
 
     if (c->shift) {
@@ -913,6 +930,10 @@ void ui_mod_pad(ui_ctx_t *c, int row, int col, int vel, bool down)
     if (focused_slot() < 0) {
         if (!patch_focused(col, dest)) return;
         refresh();
+    }
+    if (s.page == UI_MOD_PAGE_MATRIX) {
+        s.held = pad;
+        s.held_dest = mod_dest_id(s.v.engine_type, dest);
     }
     c->hl = (int8_t)first_cell();
 }
@@ -957,6 +978,7 @@ void ui_mod_button(ui_ctx_t *c, int btn, bool down)
         break;
     case UI_BTN_PAGE_DOWN:
         if (s.page == UI_MOD_PAGE_MATRIX) {
+            s.held = 0;
             s.page = UI_MOD_PAGE_KNOBS;
             if (c->hl < 0 || c->hl >= 15) c->hl = (int8_t)first_cell();
         }
@@ -966,6 +988,7 @@ void ui_mod_button(ui_ctx_t *c, int btn, bool down)
         break;
     case UI_BTN_ENC:
         if (s.page == UI_MOD_PAGE_MATRIX) {
+            s.held = 0;
             s.page = UI_MOD_PAGE_KNOBS;
             if (c->hl < 0 || c->hl >= 15) c->hl = (int8_t)first_cell();
             break;
@@ -990,6 +1013,12 @@ void ui_mod_button(ui_ctx_t *c, int btn, bool down)
 void ui_mod_encoder(ui_ctx_t *c, int delta)
 {
     if (!c || delta == 0) return;
+    if (s.page == UI_MOD_PAGE_MATRIX && s.held) {
+        int steps = clampi(delta, -200, 200);
+        send_cmd(MOD_CMD_PIN_NUDGE, 0, s.fsrc, s.held_dest,
+                 (float)(steps * (c->shift ? 20 : 1)));
+        return;
+    }
     refresh();
     if (s.page == UI_MOD_PAGE_MATRIX) {
         scroll_by(delta);
@@ -1077,10 +1106,7 @@ int ui_mod_header_text(const ui_ctx_t *c, char *left, int lcap,
     if (!left || lcap <= 0 || !right || rcap <= 0) return -1;
     refresh();
     if (s.page == UI_MOD_PAGE_MATRIX) {
-        ui_snprintf(left, (size_t)lcap, "T%02d %s // MOD MATRIX", s.track + 1,
-                    s.v.engine[0] ? s.v.engine : "ENGINE");
-        ui_snprintf(right, (size_t)rcap, "SLOTS %d/16",
-                    (int)s.v.vm.npins[s.track]);
+        matrix_header(left, (size_t)lcap, right, (size_t)rcap);
         return 0;
     }
     ui_snprintf(left, (size_t)lcap, "T%02d KNOBS // %s -> %s", s.track + 1,
@@ -1107,6 +1133,7 @@ int ui_mod_clear(ui_ctx_t *c)
 {
     if (!c) return 0;
     refresh();
+    s.held = 0;
     if (!remove_focused()) return 0;
     refresh();
     c->hl = (int8_t)first_cell();
@@ -1128,7 +1155,7 @@ void ui_mod_leds(ui_ctx_t *c, uint8_t led[8][16])
         if (dest >= s.v.n_dest) continue;
         for (col = 0; col < MOD_COLS; col++) {
             int slot = mod_view_pin_slot(&s.v, col, dest);
-            const mod_pin_t *pin = slot >= 0 ? &s.v.vm.pin[s.track][slot] : NULL;
+            const mod_pin_t *pin = slot >= 0 ? &s.v.vm.pin[slot] : NULL;
 
             if (!pin) continue;
             if (dest == s.fdest && col == s.fsrc)

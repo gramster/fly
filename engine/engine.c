@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "modules.h"
 #include "engines/fm.h"
 #include "rt/fastmath.h"
 
@@ -29,23 +30,10 @@ static int track_ok(int track)
 
 static int type_ok(int type)
 {
-    return type >= 0 && type < engine_type_count();
+    return type >= 0 && type != ENGINE_ID_RETIRED && type < engine_type_count();
 }
 
-#if PLAY
-ENGINE_INLINE int any_render_voice(const engine_t *e)
-{
-    return (e->active_mask[0] | e->active_mask[1] |
-            e->active_mask[2] | e->active_mask[3]) != 0u;
-}
-
-static int any_track_dirty(const engine_t *e)
-{
-    for (int t = 0; t < ENGINE_MAX_TRACKS; t++)
-        if (e->params_dirty[t] || e->gain_dirty[t]) return 1;
-    return 0;
-}
-#endif
+_Static_assert(ENGINE_MAX_TRACKS <= 32, "track masks fit a word");
 
 static uint16_t engine_voice_weight(const engine_t *e, int track);
 static ENGINE_RAMFUNC_HI void voice_apply_locks(engine_t *e, engine_voice_t *v,
@@ -132,7 +120,8 @@ static void track_set_type(engine_t *e, int track, int type)
     t->mod_volume = 0.0f;
     t->mod_pan = 0.0f;
     t->mod_on = 0;
-    e->gain_dirty[track] = 1;
+    e->restore_base &= ~(1u << track);
+    e->gain_dirty |= 1u << track;
     t->param_epoch++;
     if (type == ENGINE_ID_FM)
         fm_bind_track_slot(t->params, t->params_target, track);
@@ -232,15 +221,13 @@ int engine_init(engine_t *e, const engine_config_t *cfg)
         tr->gain_r_c = tr->gain_r;
         tr->gain_pan_ep = tr->pan;
         tr->gain_vol_ep = tr->volume;
-        e->gain_dirty[t] = 0;
-        e->params_dirty[t] = 0;
         memset(tr->track_state, 0, sizeof tr->track_state);
         dsp_filter_init(&tr->filt, t, e->sample_rate);
         dsp_filter_defaults(tr->filt_p);
         memset(tr->filt_held, 0, sizeof tr->filt_held);
         tr->filt_key_notes = 0;
         track_set_type(e, t, type);
-        e->gain_dirty[t] = 0;
+        e->gain_dirty &= ~(1u << t);
     }
 
     return 0;
@@ -249,6 +236,14 @@ int engine_init(engine_t *e, const engine_config_t *cfg)
 void engine_set_callback_engine(engine_t *e)
 {
     (void)e;
+}
+
+/* Reserve the replacement's generation immediately so a late OFF from
+ * the stolen lane cannot cancel the next attack during its fade. */
+static inline void voice_reserve(engine_t *e, engine_voice_t *v)
+{
+    if (++e->voice_uid == 0u) e->voice_uid = 1u;
+    v->uid = e->voice_uid;
 }
 
 ENGINE_RAMCODE static void voice_begin(engine_t *e, engine_voice_t *v, int track, int note,
@@ -271,6 +266,7 @@ ENGINE_RAMCODE static void voice_begin(engine_t *e, engine_voice_t *v, int track
     v->owner = (uint8_t)track;
     v->render_track = (uint8_t)track;
     e->tracks[track].render_active++;
+    e->render_tracks |= 1u << track;
     v->type = e->tracks[track].type;
     v->note = (uint8_t)note;
     v->releasing = 0;
@@ -279,10 +275,6 @@ ENGINE_RAMCODE static void voice_begin(engine_t *e, engine_voice_t *v, int track
     v->pending_note = 0;
     v->cents = cents;
     v->pending_cents = 0;
-    /* A new generation makes every handle the sequencer holds for this slot
-     * stale, so a lane can never retarget a recycled voice. */
-    if (++e->voice_uid == 0u) e->voice_uid = 1u;
-    v->uid = e->voice_uid;
     v->cents_cur = (float)cents;
     v->cents_step = 0.0f;
     v->cents_blocks = 0;
@@ -386,6 +378,8 @@ static void voice_fade(engine_t *e, engine_voice_t *v, int pending,
     v->note = 0xFFu;
     engine_pending_locks_clear(e, (int)(v - e->voices));
     if (pending) {
+        voice_reserve(e, v);
+        e->steals++;
         v->pending = 1;
         v->pending_track = (uint8_t)pending_track;
         v->pending_note = (uint8_t)pending_note;
@@ -436,6 +430,13 @@ static void voice_set_pitch(engine_t *e, engine_voice_t *v, int note,
 
 ENGINE_RAMCODE static void voice_finish(engine_t *e, engine_voice_t *v)
 {
+#ifdef MOTH_MODULES
+    if (v->pending && !engine_module_ready(e->tracks[v->pending_track].type))
+        v->pending = 0;
+#endif
+    /* A pending birth may immediately reacquire the same bus. */
+    if (--e->tracks[v->render_track].render_active == 0)
+        e->render_tracks &= ~(1u << v->render_track);
     if (v->pending) {
         int track = v->pending_track;
         int note = v->pending_note;
@@ -463,8 +464,6 @@ ENGINE_RAMCODE static void voice_finish(engine_t *e, engine_voice_t *v)
             }
         }
         if (e->budget_used >= v->weight) e->budget_used -= v->weight;
-        if (e->tracks[v->render_track].render_active > 0)
-            e->tracks[v->render_track].render_active--;
         voice_begin(e, v, track, note, velocity, cents, ++e->age,
                     nlocks > 0 ? locks : NULL, nlocks);
         /* A stolen lane note keeps its lane's LANE PITCH bend. */
@@ -476,12 +475,16 @@ ENGINE_RAMCODE static void voice_finish(engine_t *e, engine_voice_t *v)
     }
 
     if (e->budget_used >= v->weight) e->budget_used -= v->weight;
-    if (e->tracks[v->render_track].render_active > 0)
-        e->tracks[v->render_track].render_active--;
     if (!v->retiring) {
         if (e->tracks[v->owner].active > 0) e->tracks[v->owner].active--;
         if (e->active_voices > 0) e->active_voices--;
     }
+#ifdef MOTH_MODULES
+    if (v->type >= ENGINE_ID_COUNT && v->vt && v->vt->free_state) {
+        v->vt->free_state(v->state);
+        v->vt = NULL;
+    }
+#endif
     v->active = 0;
     voice_mask_clear(e, (int)(v - e->voices));
     v->retiring = 0;
@@ -569,7 +572,11 @@ static engine_voice_t *voice_oldest_any(engine_t *e, int track, int only_track)
         engine_voice_t *v = &e->voices[i];
         if (!v->active || v->retiring) continue;
         if (only_track && v->owner != track) continue;
-        if (best == NULL || v->age < best_age) {
+        /* Trim release tails first. A pending replacement represents a
+         * new attack even though the victim is still fading out. */
+        int rank = v->pending ? 2 : !v->releasing;
+        int prior = best ? (best->pending ? 2 : !best->releasing) : 3;
+        if (rank < prior || (rank == prior && v->age < best_age)) {
             best = v;
             best_age = v->age;
         }
@@ -586,9 +593,41 @@ static engine_voice_t *voice_victim(engine_t *e, int track, int only_track,
     return v;
 }
 
-int engine_note_on_locked_cents(engine_t *e, int track, int note,
+#ifdef MOTH_MODULES
+/* A plugin's handles are shared by all tracks using that instrument.
+ * Reserve pending births too. A pending replacement on the same handle
+ * only counts once. Never start a silent voice when the pool is full. */
+static int shared_pool_full(engine_t *e, const engine_track_t *tr,
+                            engine_voice_t **victim)
+{
+    int left = engine_module_voice_limit[tr->type];
+    if (!left) return 0;
+    for (unsigned i = 0; i < (e->max_voices + 31u) / 32u; ++i) {
+        uint32_t active = e->active_mask[i];
+        while (active) {
+            engine_voice_t *v = &e->voices[i * 32 + __builtin_ctz(active)];
+            active &= active - 1;
+            if (v->vt != tr->vt) {
+                if (v->pending && e->tracks[v->pending_track].vt == tr->vt)
+                    --left;
+                continue;
+            }
+            --left;
+            if (v->pending || v->retiring) continue;
+            engine_voice_t *best = *victim;
+            if (!best || (v->releasing && !best->releasing) ||
+                (v->releasing == best->releasing && v->age < best->age))
+                *victim = v;
+        }
+    }
+    return left <= 0;
+}
+#endif
+
+static int admit_note(engine_t *e, int track, int note,
                                 float velocity, int16_t cents,
-                                const engine_lock_t *locks, int n)
+                                const engine_lock_t *locks, int n,
+                                engine_voice_t **result)
 {
     engine_track_t *tr;
     engine_voice_t *v;
@@ -613,8 +652,21 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
     velocity = dsp_clampf(velocity, 0.0f, 1.0f);
     tr = &e->tracks[track];
     if (tr->polyphony == 0) return -1;
+    if (tr->type == ENGINE_ID_MIDI) return -1;
+#ifdef MOTH_MODULES
+    if (!engine_module_ready(tr->type)) return -1;
+#endif
     /* 0 is not "unlimited": it means the guard has no room for a new voice. */
     if (e->voice_budget == 0) return -1;
+
+    v = NULL;
+#ifdef MOTH_MODULES
+    if (shared_pool_full(e, tr, &v)) {
+        if (!v) return -1;
+    } else {
+        v = NULL;
+    }
+#endif
 
     /* FILTER page keyboard tracking and the GATE damper read the exact key
      * state, not the voice pool: a stolen voice must not close the comb
@@ -637,17 +689,20 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
         if (tr->active >= tr->polyphony) {
             v = voice_victim(e, track, 1, need);
             if (!v) return -1;
+            if (result) *result = v;
             voice_fade(e, v, 1, track, note, velocity, cents);
             if (locks && n > 0)
                 engine_pending_locks_store(e, (int)(v - e->voices), locks, n);
             return 0;
         }
 
-        if ((e->voice_budget == ENGINE_BUDGET_UNLIMITED ||
+        if (!v && (e->voice_budget == ENGINE_BUDGET_UNLIMITED ||
              e->budget_used + need <= e->voice_budget) &&
             e->active_voices < e->max_voices) {
             v = voice_free(e);
             if (v) {
+                voice_reserve(e, v);
+                if (result) *result = v;
                 voice_begin(e, v, track, note, velocity, cents, ++e->age,
                             locks, n);
                 tr->active++;
@@ -656,7 +711,7 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
             }
         }
 
-        v = voice_victim(e, track, 0, need);
+        if (!v) v = voice_victim(e, track, 0, need);
         if (!v) return -1;
     }
     {
@@ -666,6 +721,7 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
                    sizeof v->params);
             v->use_snapshot = 1;
         }
+        if (result) *result = v;
         voice_fade(e, v, 1, track, note, velocity, cents);
         if (locks && n > 0)
             engine_pending_locks_store(e, (int)(v - e->voices), locks, n);
@@ -676,6 +732,25 @@ int engine_note_on_locked_cents(engine_t *e, int track, int note,
         v->owner = (uint8_t)track;
     }
     return 0;
+}
+
+static int start_note(engine_t *e, int track, int note,
+                                float velocity, int16_t cents,
+                                const engine_lock_t *locks, int n,
+                                engine_voice_t **result)
+{
+    int rc = admit_note(e, track, note, velocity, cents, locks, n, result);
+    if (rc && e && track_ok(track) && velocity > 0.f &&
+        e->tracks[track].type != ENGINE_ID_MIDI)
+        ++e->rejected;
+    return rc;
+}
+
+int engine_note_on_locked_cents(engine_t *e, int track, int note,
+                                float velocity, int16_t cents,
+                                const engine_lock_t *locks, int n)
+{
+    return start_note(e, track, note, velocity, cents, locks, n, NULL);
 }
 
 int engine_note_on_cents(engine_t *e, int track, int note, float velocity,
@@ -769,30 +844,20 @@ uint32_t engine_note_on_lane_locked_cents(engine_t *e, int track, int note,
                                           const engine_lock_t *locks, int n,
                                           int16_t bend)
 {
-    int i, rc;
+    engine_voice_t *v = NULL;
 
+    if (!e) return ENGINE_VOICE_NONE;
     if (bend > ENGINE_CENTS_MAX) bend = ENGINE_CENTS_MAX;
     if (bend < -ENGINE_CENTS_MAX) bend = -ENGINE_CENTS_MAX;
-    e->note_bend = bend;    /* a stolen note picks it up when it starts */
-    rc = engine_note_on_locked_cents(e, track, note, velocity, cents, locks, n);
+    e->note_bend = bend;
+    start_note(e, track, note, velocity, cents, locks, n, &v);
     e->note_bend = 0;
-    if (rc != 0)
-        return ENGINE_VOICE_NONE;
-    for (i = 0; i < (int)e->max_voices; i++) {
-        engine_voice_t *v = &e->voices[i];
-
-        if (!v->active || v->retiring || v->pending) continue;
-        if (v->owner != (uint8_t)track || (int)v->note != note) continue;
-        if (v->age != e->age) continue;
-        if (bend != 0) {
-            v->bend = bend;
-            voice_set_pitch(e, v, note, v->cents_cur);
-        }
-        return voice_handle(e, v);
+    if (!v) return ENGINE_VOICE_NONE;
+    if (!v->pending && bend != 0) {
+        v->bend = bend;
+        voice_set_pitch(e, v, note, v->cents_cur);
     }
-    /* A stolen note begins after its fade; the lane picks it up on its next
-     * attack instead of retargeting a voice that is still fading out. */
-    return ENGINE_VOICE_NONE;
+    return voice_handle(e, v);
 }
 
 uint32_t engine_note_on_lane_cents(engine_t *e, int track, int note,
@@ -878,6 +943,25 @@ int engine_voice_set_bend(engine_t *e, uint32_t handle, int16_t cents)
     /* Re-apply now; a running glide picks the bend up each block. */
     voice_set_pitch(e, v, (int)v->note, v->cents_cur);
     return 0;
+}
+
+/* Only the lane that owns this generation can shorten its release.
+ * The normal render fade frees the handle even if a burst is cancelled. */
+void engine_ratchet_gate(engine_t *e, uint32_t handle)
+{
+    engine_voice_t *v = voice_lookup(e, handle);
+    if (!v || v->pending || !v->releasing) return;
+    v->fade = 1.f;
+    v->fade_step = 1.f / (VOICE_FADE_SECONDS * e->sample_rate);
+}
+
+/* A very short gate can put OFF and ON in one block. Return the previous
+ * slot and plugin handle before admission, even on a mono track. */
+void engine_ratchet_reclaim(engine_t *e, uint32_t handle, int track)
+{
+    engine_voice_t *v = voice_lookup(e, handle);
+    if (v && v->owner == track && v->releasing && !v->pending)
+        voice_finish(e, v);
 }
 
 void engine_voice_release(engine_t *e, uint32_t handle)
@@ -989,15 +1073,16 @@ void engine_flush_params(engine_t *e)
         }
         tr->volume = tr->volume_target;
         tr->pan = tr->pan_target;
-        e->gain_dirty[t] = 1;
+        e->gain_dirty |= 1u << t;
         tr->param_dirty_mask = 0ull;
         tr->param_epoch++;
         if (tr->type == ENGINE_ID_FM)
             fm_bind_track_slot(tr->params, tr->params_target, t);
         if (vt->track_prepare)
             vt->track_prepare(tr->track_state, tr->params, e->sample_rate);
-        e->params_dirty[t] = 0;
+        if (!tr->mod_on) e->params_dirty &= ~(1u << t);
     }
+    e->restore_base = 0;
 }
 
 void engine_set_type(engine_t *e, int track, int type)
@@ -1063,10 +1148,13 @@ uint32_t engine_voice_weight_sum(const engine_t *e)
     uint32_t sum = 0;
 
     if (!e) return 0;
-    for (int i = 0; i < (int)e->max_voices; i++) {
-        const engine_voice_t *v = &e->voices[i];
-
-        if (v->active && !v->retiring) sum += v->weight;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t bits = e->active_mask[i];
+        while (bits) {
+            const engine_voice_t *v = &e->voices[32 * i + __builtin_ctz(bits)];
+            bits &= bits - 1;
+            if (!v->retiring) sum += v->weight;
+        }
     }
     return sum;
 }
@@ -1115,16 +1203,16 @@ void engine_set_volume(engine_t *e, int track, float volume)
 {
     if (!e || !track_ok(track)) return;
     e->tracks[track].volume_target = dsp_clampf(volume, 0.0f, 1.0f);
-    e->params_dirty[track] = 1;
-    e->gain_dirty[track] = 1;
+    e->params_dirty |= 1u << track;
+    e->gain_dirty |= 1u << track;
 }
 
 void engine_set_pan(engine_t *e, int track, float pan)
 {
     if (!e || !track_ok(track)) return;
     e->tracks[track].pan_target = dsp_clampf(pan, -1.0f, 1.0f);
-    e->params_dirty[track] = 1;
-    e->gain_dirty[track] = 1;
+    e->params_dirty |= 1u << track;
+    e->gain_dirty |= 1u << track;
 }
 
 
@@ -1154,7 +1242,7 @@ void engine_param(engine_t *e, int track, int id, float value)
     value = clamp_param(info, value);
     cur = tr->params[id];
     vt->set_param(tr->params_target, id, value);
-    e->params_dirty[track] = 1;
+    e->params_dirty |= 1u << track;
     tr->param_epoch++;
     if (info->kind == ENGINE_PARAM_DISCRETE) tr->params[id] = value;
     /* An unchanged write is a no-op, except for the internal discrete
@@ -1191,6 +1279,10 @@ void engine_mod_begin(engine_t *e, int track)
     tr->mod_volume = 0.0f;
     tr->mod_pan = 0.0f;
     tr->mod_on = 1;
+    e->params_dirty |= 1u << track;
+#ifdef MOTH_MODULES
+    module_mod_reset(&e->tracks[track]);
+#endif
 }
 
 void engine_param_mod(engine_t *e, int track, int id, float value)
@@ -1211,8 +1303,13 @@ void engine_mix_mod(engine_t *e, int track, float volume_off, float pan_off)
 
     if (!e || !track_ok(track)) return;
     tr = &e->tracks[track];
-    tr->mod_volume = dsp_clampf(volume_off, -1.0f, 1.0f);
-    tr->mod_pan = dsp_clampf(pan_off, -2.0f, 2.0f);
+    volume_off = dsp_clampf(volume_off, -1.0f, 1.0f);
+    pan_off = dsp_clampf(pan_off, -2.0f, 2.0f);
+    /* A mixer-only route has no synth overlay to trigger a gain refresh. */
+    if (volume_off != tr->mod_volume || pan_off != tr->mod_pan)
+        e->gain_dirty |= 1u << track;
+    tr->mod_volume = volume_off;
+    tr->mod_pan = pan_off;
 }
 
 int engine_mod_active(const engine_t *e, int track)
@@ -1224,10 +1321,17 @@ int engine_mod_active(const engine_t *e, int track)
 void engine_mod_clear(engine_t *e, int track)
 {
     if (!e || !track_ok(track)) return;
+    if (e->tracks[track].mod_on) {
+        e->restore_base |= 1u << track;
+        e->params_dirty |= 1u << track;
+    }
     e->tracks[track].mod_on = 0;
+#ifdef MOTH_MODULES
+    module_mod_reset(&e->tracks[track]);
+#endif
     e->tracks[track].mod_volume = 0.0f;
     e->tracks[track].mod_pan = 0.0f;
-    e->gain_dirty[track] = 1;
+    e->gain_dirty |= 1u << track;
 }
 
 float engine_modulated_value(const engine_t *e, int track, int id)
@@ -1327,7 +1431,7 @@ ENGINE_RAMFUNC_HI static int track_update(engine_t *e, engine_track_t *tr,
 #else
         if (tr->volume != tr->volume_target) moving = 1;
 #endif
-        e->gain_dirty[tr - e->tracks] = 1;
+        e->gain_dirty |= 1u << (tr - e->tracks);
     }
     if (tr->pan != tr->pan_target) {
         tr->pan += (tr->pan_target - tr->pan) * PARAM_SMOOTH;
@@ -1339,9 +1443,13 @@ ENGINE_RAMFUNC_HI static int track_update(engine_t *e, engine_track_t *tr,
 #else
         if (tr->pan != tr->pan_target) moving = 1;
 #endif
-        e->gain_dirty[tr - e->tracks] = 1;
+        e->gain_dirty |= 1u << (tr - e->tracks);
     }
-    if (tr->mod_on) synth_moved = 1;
+    uint32_t bit = 1u << (tr - e->tracks);
+    if (tr->mod_on || (e->restore_base & bit)) {
+        e->restore_base &= ~bit;
+        synth_moved = 1;
+    }
     if (synth_moved) {
         /* Rebuild the per-track coefficient cache after any synth param move.
          * Volume and pan changes do not touch the engine parameter cache. */
@@ -1460,20 +1568,19 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
     if (e->block_hook)
         e->block_hook(e->block_user, n);
 
-    /* Mark the tracks that actually have a voice, clear only their buses,
-     * and update gain only when its target moved.  The per-track render
-     * count is maintained at note-on, steal and finish, so no 64-slot scan
-     * is needed here. */
-    for (t = 0; t < ENGINE_MAX_TRACKS; t++) {
+    /* Quiet tracks still need smoothing and cache updates. Process the
+     * union in track order after the hook has published this block's MOD. */
+    uint32_t todo = e->render_tracks | e->params_dirty;
+    while (todo) {
+        t = __builtin_ctz(todo);
+        uint32_t bit = 1u << t;
+        todo &= todo - 1u;
         engine_track_t *tr = &e->tracks[t];
 
-        /* A modulated track refreshes its overlay and coefficient cache every
-         * block; a quiet track keeps the old dirty-only path and is
-         * bit-identical to a build without MOD. */
-        if (tr->mod_on) e->params_dirty[t] = 1;
-        if (e->params_dirty[t]) {
+        if (e->params_dirty & bit) {
             int synth_moved = 0;
-            if (!track_update(e, tr, &synth_moved)) e->params_dirty[t] = 0;
+            if (!track_update(e, tr, &synth_moved) && !tr->mod_on)
+                e->params_dirty &= ~bit;
             if (synth_moved) tr->param_epoch++;
         }
         if (tr->render_active) {
@@ -1482,9 +1589,9 @@ ENGINE_RAMCODE static void render_block(engine_t *e, float *left, float *right, 
 
             used_mask |= (1u << (unsigned)t);
             if (__builtin_expect(
-                    e->gain_dirty[t] || tr->mod_on, 0)) {
+                    (e->gain_dirty & bit) || tr->mod_on, 0)) {
                 track_target_gain(tr, &target_l[t], &target_r[t]);
-                e->gain_dirty[t] = 0;
+                e->gain_dirty &= ~(1u << t);
             } else {
                 target_l[t] = tr->gain_l;
                 target_r[t] = tr->gain_r;
@@ -1724,7 +1831,7 @@ ENGINE_RAMCODE static void render_internal(engine_t *e, float *left, float *righ
 #if PLAY
     /* Silent tracks do no per-track work.  A dirty track still needs its
      * coefficient/gain pass so the next note starts from the right state. */
-    if (!any_render_voice(e) && !any_track_dirty(e)) {
+    if (!(e->render_tracks | e->params_dirty | e->gain_dirty)) {
         e->frames += (uint32_t)frames;
         return;
     }

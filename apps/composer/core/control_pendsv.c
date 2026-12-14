@@ -87,8 +87,8 @@ void control_pendsv(void)
 {
     uint32_t t0 = hal_cpu_cycles(), dt;
     uint32_t processed = 0;
-    int need_la_refresh = 0;
     int did_reset = 0;
+    uint16_t rescan = 0;
     cmd_t c;
 
     g_control_count++;
@@ -234,11 +234,10 @@ void control_pendsv(void)
             if (c.b == CMD_MUTE_AUDIBLE) {
                 /* MIX audibility (mute/solo/momentary): sequencer only.
                  * Every track is set, so un-soloing always un-mutes. */
-                /* Every LEVEL detent re-sends the mask: rebuild the
-                 * lookahead only when a mute really changed, or each
-                 * fader move restarts the sequencer's window (lag). */
-                if (composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a) > 0)
-                    need_la_refresh = 1;
+                /* seq_set_mute schedules track-local offs. A live reset
+                 * would discard already prepared events and cut sustained
+                 * notes on unrelated tracks, even on unmute. */
+                (void)composer_seq_mute_sync(&g_la.seq, (uint16_t)c.a);
                 break;
             }
             if (!p) break;
@@ -252,7 +251,6 @@ void control_pendsv(void)
                     if ((changed >> t) & 1u)
                         composer_undo_push_track(t, gid, "MUTE GROUP");
                 (void)composer_mute_mask_apply(p, &g_la.seq, after);
-                need_la_refresh = 1;
                 ui_snprintf(g_status, sizeof g_status, "MUTE %04X",
                             (unsigned)after);
                 g_ui_sent_sig = 0;
@@ -341,7 +339,8 @@ void control_pendsv(void)
                     composer_undo_push_track(c.scope, 0u, "MOD");
                     proj_mark_dirty();
                     g_ui_sent_sig = 0;
-                    need_la_refresh = 1;
+                    /* MOD is evaluated by block prep, independently of
+                     * the sequencer. Keep already scheduled notes intact. */
                 }
             }
             break;
@@ -467,20 +466,15 @@ void control_pendsv(void)
                 composer_undo_push_track(c.scope, 0u, "TRACK EDIT");
             if (c.domain == 4) {
                 seq_scale_init(&g_la.seq.scale, (int)c.a, (int)c.b);
-                need_la_refresh = 1;
             } else {
                 seq_set_mute(&g_la.seq, c.scope, c.a ? 1 : 0);
-                need_la_refresh = 1;
             }
             break;
         case CMD_STEP_REFRESH:
             /* Every STEP/GEN edit writes the lane grid; the lane player is
-             * the track's only emitter, so it rescans the track.  Domain 3
-             * (an undo restore, a STEPS or PLAYHEAD change) also restarts
-             * the lookahead so the new timing plays at once. */
-            if (c.domain == 3u) need_la_refresh = 1;
-            step_play_touch(g_step_play, c.scope);
-            (void)step_play_scan_track(g_step_play, proj_get(), c.scope);
+             * the track's only emitter. Like scale changes, timing
+             * edits take effect at the next unproduced block. */
+            if (c.scope < STEP_PLAY_TRACKS) rescan |= (uint16_t)(1u << c.scope);
             break;
         default:
             break;
@@ -488,11 +482,11 @@ void control_pendsv(void)
         processed++;
         if ((hal_cpu_cycles() - t0) >= 500u * COMPOSER_CYCLES_PER_US) break;
     }
-    if (need_la_refresh) {
-        uint32_t audio = atomic_load_explicit(&g_la.audio,
-                                              memory_order_acquire);
-        step_lookahead_refresh(audio);
-        did_reset = 1;
+    /* Several detents can edit the same lane before this pump. */
+    while (rescan) {
+        int t = __builtin_ctz(rescan);
+        rescan &= rescan - 1u;
+        (void)step_play_scan_track(g_step_play, proj_get(), t);
     }
     /* Session boundary engine: only run when transport or transitions are
      * active so stopped boot state never auto-starts session playback. */

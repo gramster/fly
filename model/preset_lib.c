@@ -8,6 +8,7 @@
 #define PRESET_SDRAM
 #endif
 
+#ifndef MOTH_MODULES
 #define PRESET_BANK_MAGIC   0x4B4E424Du /* "MBNK" */
 #define PRESET_BANK_VERSION 1u
 
@@ -237,6 +238,8 @@ int preset_lib_first_free_user(int bank)
     }
     return -1;
 }
+
+#endif
 
 void preset_lib_make_init(int engine_id, preset_record_t *out)
 {

@@ -22,6 +22,7 @@ static uint16_t s_pool_next = 1u;
 /* The live session source, if one is installed (see lane.h). */
 static seq_lane_source_fn s_source;
 static void *s_source_user;
+static int s_source_paged;
 
 static const seq_lane_step_t k_step_default = {
     .note = 60,                 /* C4 */
@@ -43,6 +44,13 @@ void seq_lane_set_source(seq_lane_source_fn fn, void *user)
 {
     s_source = fn;
     s_source_user = user;
+    s_source_paged = 0;
+}
+
+void seq_lane_set_paged_source(seq_lane_source_fn fn, void *user)
+{
+    seq_lane_set_source(fn, user);
+    s_source_paged = 1;
 }
 
 static inline int clamp_i(int v, int lo, int hi)
@@ -302,6 +310,25 @@ static inline seq_lane_step_t *lane_cell_direct(seq_lane_pattern_t *p,
         s_pool_owner[pool_idx] != p->grant)
         return NULL;
     return &s_pool[pool_idx].cell[lane][ustep % (uint32_t)SEQ_LANE_STEPS];
+}
+
+/* Resolve mirrors and check pool grants once per row. Never run past
+ * a page or include muted data beyond the current pattern length. */
+int seq_lane_any_on(const seq_lane_pattern_t *p)
+{
+    if (!p) return 0;
+    int n = clamp_i(p->steps, 1, SEQ_LANE_MAX_STEPS);
+    int stride = s_source && !s_source_paged ? 1 : SEQ_LANE_STEPS;
+    for (int base = 0; base < n; base += stride) {
+        int count = n - base < stride ? n - base : stride;
+        for (int lane = 0; lane < SEQ_LANE_COUNT; ++lane) {
+            const seq_lane_step_t *row = seq_lane_cell_const(p, lane, base);
+            if (!row) continue;
+            for (int step = 0; step < count; ++step)
+                if (row[step].flags & SEQ_LANE_FLAG_ON) return 1;
+        }
+    }
+    return 0;
 }
 
 seq_lane_step_t *seq_lane_cell(seq_lane_pattern_t *p, int lane, int step)

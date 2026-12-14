@@ -120,11 +120,13 @@ static void test_engine_pin(void)
     mod_view_read(0, &v);
     slot = mod_view_pin_slot(&v, MOD_SRC_L1, 0);
     CHECK(slot >= 0, "L1 -> engine param pin exists after a pad tap");
-    CHECK(v.vm.npins[0] == 1, "the model counts one pin");
+    CHECK(v.npins == 1, "the model counts one pin");
 
     /* Full depth and a fast LFO through the same command sink. */
-    CHECK(mod_view_send(MOD_CMD_PIN_DEPTH, 0, slot, 0, 0, 100.0f) == 1,
-          "depth command accepted");
+    ui_mod_encoder(&c, 65);
+    ui_mod_pad(&c, 0, 0, 0, false);
+    mod_view_read(0, &v);
+    CHECK(v.vm.pin[slot].depth == 100, "held turn sets full depth");
     CHECK(mod_view_send(MOD_CMD_LFO, 0, 0, MOD_LFO_P_RATE_HZ, 0, 2.0f) == 1,
           "LFO rate command accepted");
     CHECK(mod_view_send(MOD_CMD_LFO, 0, 0, MOD_LFO_P_SHAPE, MOD_LFO_TRI, 0.0f) == 1,
@@ -150,7 +152,7 @@ static void test_engine_pin(void)
     ui_mod_pad(&c, 0, 0, 100, true);
     c.shift = 0;
     mod_view_read(0, &v);
-    CHECK(v.vm.npins[0] == 0, "Shift+tap removed the pin");
+    CHECK(v.npins == 0, "Shift+tap removed the pin");
     render_blocks(80);
     CHECK(fabsf(engine_modulated_value(&e, 0, id) - base) < 1.0e-3f,
           "the parameter returns to its base after removal");
