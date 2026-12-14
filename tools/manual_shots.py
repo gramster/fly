@@ -684,12 +684,37 @@ def run(proc, script, prefix, out):
             raise ValueError(line)
 
 
+def readme_panel(proc, work, out):
+    """Capture the native PlayEmu faceplate with an eight-lane pattern."""
+    s = Script()
+    s.page("STEP")
+    s.push()
+    for row, steps in enumerate(((1, 5, 9, 13), (5, 13), (3, 7, 11, 15),
+                                 (1, 4, 7, 10, 13, 16), (3, 9, 14),
+                                 (5, 8, 12), (2, 11, 15), (1, 7, 13)), 1):
+        for col in steps:
+            s.grid(row, col, 180)
+    s.tap("PLAY", 650)
+    run(proc, s, work / "panel", out)
+    path = work / "panel.ppm"
+    reply(proc, {"execute": "screendump", "arguments": {"filename": str(path)}})
+    with Image.open(path) as panel:
+        if panel.size != (1536, 1128):
+            raise RuntimeError(f"Unexpected PlayEmu panel size {panel.size}")
+        panel.save(out / "fly-panel.png")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--playemu", type=Path, default=ROOT.parent / "playemu")
-    ap.add_argument("--out", type=Path, default=ROOT / "docs/manual/img")
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--panel", action="store_true", help="capture the README faceplate only")
     ap.add_argument("names", nargs="*")
     a = ap.parse_args()
+    if a.panel and a.names:
+        ap.error("--panel takes no scenarios")
+    if a.out is None:
+        a.out = ROOT / ("docs" if a.panel else "docs/manual/img")
     a.out.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(a.playemu))
     kit = ROOT / "build/fly-firmware"
@@ -699,8 +724,7 @@ def main():
                         work], check=True)
         sd = work / "card.img"
         mk_rack_sd.main(sd, kit / "Play/Moth/Engines")
-        for name in a.names or SCENARIOS:
-            script = SCENARIOS[name]()
+        for name in (["panel"] if a.panel else a.names or SCENARIOS):
             prefix = work / name
             command = [a.playemu / ".qemu-src/build/qemu-system-arm",
                        "-M", "play-rt,audiodev=play", "-audiodev", "none,id=play",
@@ -709,14 +733,20 @@ def main():
                        "-drive", f"if=sd,format=raw,file={sd},snapshot=on"]
             env = dict(os.environ, PLAY_BOOTLOADER_CLOCKS="1", PLAY_EVE_SNAPSHOT=str(prefix),
                        PLAY_EVE_SNAPSHOT_MAX="0", PLAY_EVE_SNAPSHOT_LATEST="1")
+            if a.panel:
+                env["PLAY_SKIN_PATH"] = str(a.playemu / "skin/faceplate.rgb.zlib")
+                env["PLAY_DISPLAY_GAMMA"] = "1"
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   env=env, text=True) as proc:
                 try:
                     reply(proc, {"execute":"qmp_capabilities"})
-                    run(proc, script, prefix, a.out)
+                    if a.panel:
+                        readme_panel(proc, work, a.out)
+                    else:
+                        run(proc, SCENARIOS[name](), prefix, a.out)
                 finally:
                     proc.terminate()
-        if not a.names:
+        if not a.panel and not a.names:
             panel_map(a.out / "panel_map.png")
 
 
