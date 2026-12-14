@@ -18,10 +18,14 @@ for Polyend's synth engines.
 
 ## Before installing
 
-Fly 0.1.0 is experimental. Physical testing of these packages is pending.
-The firmware attempts 600 MHz, which exceeds the rating of 528 MHz parts.
+Fly 0.1.0 is experimental.
+The firmware attempts 600 MHz, which exceeds the rating of 528 MHz parts 
+(but is below the 720MHz used by Polyend on the Play+).
 Read the [clock notes](docs/IMX_RELEASE.md#cpu-clock-on-imx-boards) and
-back up your entire card before deciding whether to test it.
+back up your entire card before deciding whether to test it. Use at 
+your own risk; the author(s)
+accept no responsibility for hardware failures or other losses incurred
+through the use of this software.
 
 Use the complete `fly-firmware.zip` from a verified build. Keep the update
 and its matching engine files together. The Play and Play+ have different
