@@ -170,7 +170,7 @@ $(B)/test_sample_pages: tests/test_sample_pages.c apps/composer/frame/frame_nav.
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. -Iui $(COMPOSER_INC) -Isdk/libplay/include $(filter %.c,$^) -lm -o $@
 
-$(B)/test_settings_pages: tests/test_settings_pages.c apps/composer/pages/ui_settings.c apps/composer/pages/ui_settings_pages.c apps/composer/core/midi_io.c apps/composer/control/mapping.c $(MODEL_SRC) seq/out.c $(SEQ_LIB) $(ENGINE_SRC) $(UI_SHOT_SRC) $(HDRS) apps/composer/pages/ui_settings.h apps/composer/core/midi_io.h apps/composer/frame/ui_mode.h
+$(B)/test_settings_pages: tests/test_settings_pages.c apps/composer/core/version.h apps/composer/pages/ui_settings.c apps/composer/pages/ui_settings_pages.c apps/composer/core/midi_io.c apps/composer/control/mapping.c $(MODEL_SRC) seq/out.c $(SEQ_LIB) $(ENGINE_SRC) $(UI_SHOT_SRC) $(HDRS) apps/composer/pages/ui_settings.h apps/composer/core/midi_io.h apps/composer/frame/ui_mode.h
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. $(COMPOSER_INC) -Isdk/libplay/include $(filter %.c,$^) -lm -o $@
 
