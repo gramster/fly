@@ -1,4 +1,4 @@
-# Moth firmware for Play and Play+
+# Fly firmware for Play and Play+
 
 Both updates are built from source. No Polyend firmware, stock download
 or local packaging step is required.
@@ -13,10 +13,10 @@ Do not attempt an update if you cannot recover the device.
 
 | Hardware | File | Contents |
 | --- | --- | --- |
-| Original Play, K66 or i.MX RT | `PolyendPlay_Moth.ppf` | Moth K66 followed by Moth RT |
-| Play+ | `PlayPlus_Moth.ppf` | Moth Play+ only |
+| Original Play with i.MX RT | `PolyendPlay_Fly.ppf` | Frozen Moth K66 followed by Fly RT |
+| Play+ | `PlayPlus_Fly.ppf` | Fly Play+ only |
 
-**Download the complete `moth-firmware.zip` for i.MX.** FM and WT require
+**Download the complete `fly-firmware.zip` for i.MX.** FM and WT require
 the matching SD files from the same build. Extract the archive and verify it
 with `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on
 Linux. REVISION records the source revisions and compiler.
@@ -60,13 +60,13 @@ In STEP, press a trigger to see its values and turn K6 while holding it
 to change its ratchet count. Release to restore the brush or previous
 selection. Shift-tap several existing triggers to edit them together.
 Press the main encoder to clear the selection. An empty pad takes the
-displayed values. See [manual section 7.4](MANUAL.html#74-editing-one-step-step-lock)
+displayed values. See [manual section 7.4](https://github.com/gramster/fly/blob/main/docs/MANUAL.md#74-editing-one-or-more-steps-step-lock)
 for relative edits, choice controls and hands-free locking.
 
 On ACD, FAT, DIRT, VAP and WTFM, STEP velocity scales the individual
 voice output as well as passing through to the plugin. PERC applies its
 own velocity response. Repeated hits share the instrument's voice pool
-across tracks. At capacity Moth fades a released voice first, then the
+across tracks. At capacity Fly fades a released voice first, then the
 oldest eligible held voice if necessary. PERC has one plugin handle.
 
 On the SOUND start page, hold Shift and turn the main encoder to set
@@ -84,7 +84,7 @@ guard cut events, not the number of voices removed). Select a plugin
 track to see track usage / limit, shared POOL capacity and CYC/FRAME.
 The latter is a smoothed measurement of one voice's render and post-
 process calls. It retains the last reading when idle. See
-[playback measurements](PLAYBACK_PERFORMANCE.md) for the benchmark.
+[playback measurements](https://github.com/gramster/fly/blob/main/docs/PLAYBACK_PERFORMANCE.md) for the benchmark.
 
 ## Presets and sound pages
 
@@ -92,25 +92,25 @@ Each synth has its own directory in `/Moth/Presets/`. WT, FM and DRUMS
 each come with 64 individual `.MPR` files under `Factory/`. Keep the
 number prefixes for factory order. No banks are required on i.MX.
 
-Moth reads the stock Play+ `/Patches/<synth>/` folders directly.
+Fly reads the stock Play+ `/Patches/<synth>/` folders directly.
 For example, `/Patches/VAP/Bass/Deep.patch` uses `/Moth/Synths/VAP.psyn`.
 You can also keep patches under `/Moth/Presets/VAP/`. Both trees appear
-in the same browser. Saves always go under Moth and leave stock files intact.
+in the same browser. Saves always go under `/Moth/` and leave stock files intact.
 Select VAP on SOUND, turn the encoder on PRESETS, then push to load.
 INIT starts from plugin defaults. Use the page buttons to step through
 PARAMS 1, PARAMS 2 and so on. The first page reserves a knob for VOICES.
-Moth exposes all 84 PERC parameters over seven pages, all 63 WTFM and
+Fly exposes all 84 PERC parameters over seven pages, all 63 WTFM and
 60 VAP parameters over five each. Available pages follow plugin metadata.
 
 The browser lists up to 512 imported files per synth in path order,
 including up to four nested directories. Paths must fit in 159 UTF-8
 bytes. The display shows up to 31 bytes of the relative name. Reboot
 after changing files externally. Patches up to 16 KiB import synth
-parameter values. Moth ignores Polyend macro assignments and sequences
+parameter values. Fly ignores Polyend macro assignments and sequences
 and rejects patches with sample dependencies. Use the correct folder
 since some Polyend product families reuse numeric instrument IDs.
 
-SAVE on PRESETS writes a Moth snapshot including the synth, filter,
+SAVE on PRESETS writes a Fly snapshot including the synth, filter,
 modulation and insert settings. Imported sounds stay untouched. The
 first save from INIT or an imported sound takes a free user slot. Saving
 on a user slot replaces it. User files live in `User/U01.MPR` through
@@ -164,9 +164,9 @@ use destination IDs starting at 78, after MIX and FX. Older pins for
 excluded switches or blank controls stay dormant. The track still has
 16 simultaneous routes. Polyend macro assignments are not imported.
 
-Moth maps the controls
+Fly maps the controls
 from -1 to +1 around the factory default. The adapter buffers 128 frames
-at 44.1 kHz and folds stereo to mono before the Moth mixer. Tracker macro
+at 44.1 kHz and folds stereo to mono before the Fly mixer. Tracker macro
 layouts, sample slots, external file access and auxiliary sends are
 unsupported. Plugins must fit the 128 KiB file buffer, allocate only
 during setup, and fit their loaded image and allocations in one slot.
@@ -176,10 +176,16 @@ Keep these IDs stable in future projects.
 ## Update the device
 
 Keep the two original Play streams together. Use the device's bootloader
-update procedure. The K66-only web flasher and Moth in-app writer are
-separate paths. For a standalone K66 build, use `make -C apps/composer image`.
+update procedure. Use only the update for your model.
+
+The original Play bootloader container includes a K66 stream built from
+Moth 0.5.5 at `151c36f95bb540ab8ed8fc2fb4be888cf765bcf5`. A K66 Play
+would receive Moth, with none of the new Fly features. Keep using Moth
+on that hardware. The Play+ package has a single Fly stream.
 
 ## Build and verify
+
+Use full Git history for Fly and its SDK. The companion build exports both pinned commits with git archive. Source ZIPs and shallow clones may lack these commits.
 
 Start with a clean recursive checkout, Make, Python 3.10+ and Arm GNU
 Toolchain 15.3.Rel2 on PATH. From the repository root run
@@ -187,7 +193,7 @@ Toolchain 15.3.Rel2 on PATH. From the repository root run
 ```sh
 git submodule update --init --recursive
 sh tools/build_imx_kit.sh
-python3 tests/test_moth_bundle.py
+python3 tests/test_fly_bundle.py
 ```
 
 To exercise the linked M7 engines without hardware, install
@@ -219,14 +225,14 @@ the held matrix encoder gesture and all 15 panel knob wake counters.
 It checks audio deadlines, late sequencer events, USB clock and audio
 output. Confirm physical response and sustained load on the device.
 
-The output directory is `build/moth-firmware`. Move a previous output
+The output directory is `build/fly-firmware`. Move a previous output
 directory aside before rebuilding. For individual updates, use
 `make -C apps/composer m7-package-rt` or
 `make -C apps/composer m7-package-plus`.
 
 The original Play package has two independently terminated Intel HEX
 streams. The first is the padded 0xB1000-byte K66 application with its
-Moth build CRC. The second starts at 0x60020000. Moth's 1 KiB entry block
+Moth build CRC. The second starts at 0x60020000. Fly's 1 KiB entry block
 comes from `rt_entry.S` and `rt_entry.ld`. It branches directly to the
 application linked at 0x60020400. Play+ starts at 0x60030000. Both M7
 streams use generated HEX records and erased padding. No part of a
@@ -244,12 +250,14 @@ make -C apps/composer m7-package-integration-rt
 make -C apps/composer m7-package-integration-plus
 ```
 
-GitHub Actions builds on main pushes, manual dispatch and `imx-v*` tags.
-Tags create draft releases for review. Only the two verified Moth packages, matching engine files,
+GitHub Actions builds on main pushes, manual dispatch and `v*` tags.
+Tags create draft releases for review. Only the two verified Fly packages, matching engine files,
 checksums, revision information, documentation and notices go into the
 archive. Firmware files stay out of Git.
 
 ## CPU clock on i.MX boards
+
+**Clock risk.** On a processor marked MIMXRT1051CVL5B, 600 MHz exceeds the 528 MHz rating. This can cause instability, data loss or reduced lifetime. The fallback handles PLL lock failure only. Skip this build if you need rated operation.
 
 Play RT and Play+ attempt 600 MHz when the inherited 528 MHz clock,
 regulator, flash and SDRAM settings match the tested configuration.

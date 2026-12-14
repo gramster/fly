@@ -1,3 +1,5 @@
+> Historical Moth port notes. Use [Fly installation and build instructions](IMX_RELEASE.md) for current targets.
+
 # Play-family port of Moth
 
 Current packages build from source without Polyend firmware. See the

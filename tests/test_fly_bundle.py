@@ -15,7 +15,7 @@ BUILD = ROOT / "apps/composer/build"
 
 class BundleTests(unittest.TestCase):
     def test_companion_crc(self):
-        data = bytearray((BUILD / "moth_p0_0xb1000.bin").read_bytes())
+        data = bytearray((BUILD / "legacy/apps/composer/build/moth_p0_0xb1000.bin").read_bytes())
         companion(data)
         data[0x800] ^= 1
         with self.assertRaises(ValueError):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create Play (Moth K66 + RT) or Play+ (Moth RT1062) from build outputs."""
+"""Create Play (Moth K66 + RT) or Play+ (Fly RT1062) from build outputs."""
 import argparse
 import struct
 import sys
@@ -74,7 +74,7 @@ def application(board, app, elf, entry=b""):
         if (len(entry) != ENTRY_SIZE or reset != origin + 0x72d or
                 struct.unpack_from("<II", entry) != (0x20060000, origin + 0x32d) or
                 entry[0x32c:0x330] != bytes.fromhex("00 f0 fe b9")):
-            raise ValueError("invalid Moth RT entry block")
+            raise ValueError("invalid Fly RT entry block")
         for src, dest, size in struct.iter_unpack("<III", entry[0x2a0:0x2dc]):
             if size and not (target <= src < src + size <= target + len(app)):
                 raise ValueError("RT copy table outside application")
@@ -107,14 +107,14 @@ def main():
                       (directory / "entry.bin").read_bytes() if play else b"")
     images = [(0, companion(args.k66.read_bytes()))] if play else []
     images.append((BOARDS[board][0], app))
-    dest = directory / ("PolyendPlay_Moth.ppf" if play else "PlayPlus_Moth.ppf")
+    dest = directory / ("PolyendPlay_Fly.ppf" if play else "PlayPlus_Fly.ppf")
     tmp = dest.with_suffix(".tmp")
     with tmp.open("wb") as file:
         for origin, data in images:
             file.writelines(stream(origin, data))
     check_streams(tmp, images)
     tmp.replace(dest)
-    print(f"Verified {len(images)} Moth stream(s) in {dest}")
+    print(f"Verified {len(images)} firmware stream(s) in {dest}")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,10 @@
 LIBPLAY_DIR ?= ../../sdk
 ROOT := ../..
-# The image target remains K66-only. m7-package-rt bundles that build
-# with the RT application. m7-package-plus builds a separate Play+ PPF.
-BOARD ?= k66
-ifneq ($(BOARD),k66)
-$(error apps/composer packages BOARD=k66 only; use m7-integration-rt or m7-integration-plus for QEMU development)
-endif
+# Fly builds the two Cortex-M7 images. Only the original Play container
+# needs the frozen companion, never the live Fly source built for K66.
+.DEFAULT_GOAL := firmware
+.PHONY: firmware
+firmware: m7-package-rt m7-package-plus
 # The app's own source folders (see README.md in this directory).  Headers
 # are included by bare name, so every folder is on the include path.
 COMPOSER_DIRS := core frame pages control patch
@@ -64,8 +63,6 @@ FONT_SRC := $(if $(filter 1,$(UI_FONT_COMPRESSED)),\
               $(ROOT)/ui/fonts_compressed.c $(ROOT)/ui/puff.c,\
               $(ROOT)/ui/fonts_data.c)
 
-# Moth allocates its pools; the SDK supplies the physical K66 ranges.
-LP_LD_APP := -L$(LIBPLAY_DIR)/libplay/boards/k66 -T$(ROOT)/apps/composer/app.ld
 
 ENGINE_ENGINE_SRC := $(wildcard $(ROOT)/engine/engines/*.c)
 
@@ -129,7 +126,7 @@ $(LP_IMX_STARTUP_OBJ): $(LIBPLAY_DIR)/libplay/boards/imx/startup_app.S Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CPUFLAGS) $(EXTRA_CFLAGS) $(M7_STARTUP_FLAGS) -c $< -o $@
 
-# Moth requires USB MIDI, so this variant must link its USB transport.
+# Fly requires USB MIDI, so this variant must link its USB transport.
 $(LP_IMX_MIDI_OBJ): $(LIBPLAY_DIR)/$(LP_IMX_MIDI_PORT_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DHAL_USB_MIDI=1 -c $< -o $@
@@ -180,11 +177,11 @@ m7-link-rt:
 	$(MAKE) m7-link LPB=build/lp_m7_rt \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_RT_CFLAGS) \
 		M7_ORIGIN=$(LP_IMX_RT_APP_ORIGIN) M7_FLASH_LENGTH=$(LP_IMX_RT_FLASH_LENGTH)
-# The physical RT application follows a 1 KiB Moth entry block.
+# The physical RT application follows a 1 KiB Fly entry block.
 # Keep the separate unrelocated m7-link-rt target for emulator development.
 PLAY_DIR := build/lp_m7_rt_bundle
 PLUS_DIR := build/lp_m7_plus
-PACK_MOTH := $(PYTHON) $(ROOT)/tools/package_imx.py
+PACK_FLY := $(PYTHON) $(ROOT)/tools/package_imx.py
 m7-link-rt-bundle:
 	$(MAKE) m7-link LPB=$(PLAY_DIR) \
 		CPUFLAGS='$(LP_IMX_CPUFLAGS)' EXTRA_CFLAGS=$(LP_IMX_RT_CFLAGS) \
@@ -196,16 +193,21 @@ m7-link-plus:
 		M7_ORIGIN=$(LP_IMX_PLUS_APP_ORIGIN) M7_FLASH_LENGTH=$(LP_IMX_PLUS_FLASH_LENGTH)
 .PHONY: m7-link-rt m7-link-rt-bundle m7-link-plus
 
-m7-package-rt: m7-link-rt-bundle image
+LEGACY := build/legacy/apps/composer/build
+COMPANION := $(LEGACY)/moth_p0_0xb1000.bin
+.PHONY: companion
+companion:
+	+$(PYTHON) $(ROOT)/tools/legacy_companion.py
+m7-package-rt: m7-link-rt-bundle companion
 	$(CC) $(LP_IMX_CPUFLAGS) -nostdlib -Wl,--just-symbols=$(PLAY_DIR)/composer.elf \
 		-Wl,--defsym=BOOT_ORIGIN=$(LP_IMX_RT_APP_ORIGIN),-T,rt_entry.ld \
 		rt_entry.S -o $(PLAY_DIR)/entry.elf
 	$(OBJCOPY) -O binary -j .text $(PLAY_DIR)/entry.elf $(PLAY_DIR)/entry.bin
 	$(OBJCOPY) -O binary $(PLAY_DIR)/composer.elf $(PLAY_DIR)/composer.bin
-	$(PACK_MOTH) play $(PLAY_DIR) --k66 build/$(IMAGE_NAME)_p0_0xb1000.bin
+	$(PACK_FLY) play $(PLAY_DIR) --k66 $(COMPANION)
 m7-package-plus: m7-link-plus
 	$(OBJCOPY) -O binary $(PLUS_DIR)/composer.elf $(PLUS_DIR)/composer.bin
-	$(PACK_MOTH) plus $(PLUS_DIR)
+	$(PACK_FLY) plus $(PLUS_DIR)
 .PHONY: m7-package-rt m7-package-plus
 
 PLAYEMU_PPF_EXTRACT ?= $(ROOT)/../playemu/.build/ppf-extract
@@ -221,10 +223,10 @@ endef
 m7-package-integration-rt: m7-package-rt $(ROOT)/build/qemu-project.img
 	$(call module_card,$(PLAY_DIR))
 	@mkdir -p $(PLAY_DIR)/package-extract
-	$(PLAYEMU_PPF_EXTRACT) $(PLAY_DIR)/PolyendPlay_Moth.ppf $(PLAY_DIR)/package-extract
-	cmp build/$(IMAGE_NAME)_p0_0xb1000.bin $(PLAY_DIR)/package-extract/play-k66.bin
+	$(PLAYEMU_PPF_EXTRACT) $(PLAY_DIR)/PolyendPlay_Fly.ppf $(PLAY_DIR)/package-extract
+	cmp $(COMPANION) $(PLAY_DIR)/package-extract/play-k66.bin
 	$(PYTHON) $(ROOT)/tools/check_k66_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --elf build/composer.elf \
+		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --elf $(LEGACY)/composer.elf \
 		--image $(PLAY_DIR)/package-extract/play-k66.bin --sd-card $(ROOT)/build/qemu-project.img
 	$(PYTHON) $(ROOT)/tools/check_padded_image.py $(PLAY_DIR)/composer.bin \
 		$(PLAY_DIR)/package-extract/play-rt.bin --app-offset 0x400
@@ -235,7 +237,7 @@ m7-package-integration-rt: m7-package-rt $(ROOT)/build/qemu-project.img
 m7-package-integration-plus: m7-package-plus $(ROOT)/build/qemu-card/COMPOSER.SYN
 	$(call module_card,$(PLUS_DIR))
 	@mkdir -p build/lp_m7_plus/package-extract
-	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_plus/PlayPlus_Moth.ppf build/lp_m7_plus/package-extract
+	$(PLAYEMU_PPF_EXTRACT) build/lp_m7_plus/PlayPlus_Fly.ppf build/lp_m7_plus/package-extract
 	$(PYTHON) $(ROOT)/tools/check_padded_image.py \
 		build/lp_m7_plus/composer.bin build/lp_m7_plus/package-extract/play-plus.bin
 	$(PYTHON) $(ROOT)/tools/check_m7_integration.py \
@@ -284,13 +286,6 @@ $(ROOT)/build/qemu-sample-card/COMPOSER.SYN: $(ROOT)/tools/make_qemu_project.c \
 		$(ROOT)/build/qemu-sample-card/SAMPLES/TONE.WAV
 $(ROOT)/build/qemu-sample-project.img: $(ROOT)/build/qemu-sample-card/COMPOSER.SYN
 	$(PLAYEMU_MK_SD) $(ROOT)/build/qemu-sample-card $@
-k66-integration: build/composer.elf $(ROOT)/build/qemu-project.img
-	$(OBJCOPY) -O binary build/composer.elf build/composer.bin
-	$(PYTHON) $(ROOT)/tools/check_k66_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm \
-		--elf build/composer.elf --image build/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: k66-integration
 m7-integration-rt: m7-link-rt $(ROOT)/build/qemu-card/COMPOSER.SYN
 	$(call module_card,build/lp_m7_rt)
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
@@ -309,12 +304,6 @@ m7-integration-plus: m7-link-plus $(ROOT)/build/qemu-card/COMPOSER.SYN
 
 # The save gate writes only to a disposable copy of the generated card, then
 # restarts QEMU and verifies that a MIX edit was restored from that card.
-save-integration-k66: build/composer.elf $(ROOT)/build/qemu-project.img
-	$(OBJCOPY) -O binary build/composer.elf build/composer.bin
-	$(PYTHON) $(ROOT)/tools/check_save_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-k66 \
-		--elf build/composer.elf --image build/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
 save-integration-rt: m7-link-rt $(ROOT)/build/qemu-project.img
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_save_integration.py \
@@ -327,16 +316,9 @@ save-integration-plus: m7-link-plus $(ROOT)/build/qemu-project.img
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf --image build/lp_m7_plus/composer.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: save-integration-k66 save-integration-rt save-integration-plus
+.PHONY: save-integration-rt save-integration-plus
 
 SAVE_CUT_PCT ?= 1
-save-interruption-k66: build/composer.elf $(ROOT)/build/qemu-project.img
-	$(OBJCOPY) -O binary build/composer.elf build/composer.bin
-	$(PYTHON) $(ROOT)/tools/check_save_interruption.py \
-		--min-percent $(SAVE_CUT_PCT) \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-k66 \
-		--elf build/composer.elf --image build/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
 save-interruption-rt: m7-link-rt $(ROOT)/build/qemu-project.img
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_save_interruption.py \
@@ -351,14 +333,8 @@ save-interruption-plus: m7-link-plus $(ROOT)/build/qemu-project.img
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf --image build/lp_m7_plus/composer.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: save-interruption-k66 save-interruption-rt save-interruption-plus
+.PHONY: save-interruption-rt save-interruption-plus
 
-live-save-k66: build/composer.elf $(ROOT)/build/qemu-project.img
-	$(OBJCOPY) -O binary build/composer.elf build/composer.bin
-	$(PYTHON) $(ROOT)/tools/check_live_save_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-k66 \
-		--elf build/composer.elf --image build/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
 live-save-rt: m7-link-rt $(ROOT)/build/qemu-project.img
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_live_save_integration.py \
@@ -371,35 +347,24 @@ live-save-plus: m7-link-plus $(ROOT)/build/qemu-project.img
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf --image build/lp_m7_plus/composer.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: live-save-k66 live-save-rt live-save-plus
+.PHONY: live-save-rt live-save-plus
 
-# Compare the rendered final Source page after the same encoder detent on all
-# three targets. Captures and QEMU scratch data stay on the repository volume.
+# Compare the rendered final Source page after the same encoder detent on both
+# Fly targets. Captures and QEMU scratch data stay on the repository volume.
 display-parity-integration:
 	@mkdir -p $(ROOT)/build/ui-parity $(ROOT)/build/qemu-tmp
-	TMPDIR=$(abspath $(ROOT)/build/qemu-tmp) \
-		PLAY_EVE_SNAPSHOT=$(abspath $(ROOT)/build/ui-parity/k66) \
-		PLAY_EVE_SNAPSHOT_LATEST=1 $(MAKE) k66-integration
 	TMPDIR=$(abspath $(ROOT)/build/qemu-tmp) \
 		PLAY_EVE_SNAPSHOT=$(abspath $(ROOT)/build/ui-parity/rt) \
 		PLAY_EVE_SNAPSHOT_LATEST=1 $(MAKE) m7-integration-rt
 	TMPDIR=$(abspath $(ROOT)/build/qemu-tmp) \
 		PLAY_EVE_SNAPSHOT=$(abspath $(ROOT)/build/ui-parity/plus) \
 		PLAY_EVE_SNAPSHOT_LATEST=1 $(MAKE) m7-integration-plus
-	$(PYTHON) $(ROOT)/../playemu/eve_frame.py $(ROOT)/build/ui-parity/k66.latest.peve $(ROOT)/build/ui-parity/k66.ppm
 	$(PYTHON) $(ROOT)/../playemu/eve_frame.py $(ROOT)/build/ui-parity/rt.latest.peve $(ROOT)/build/ui-parity/rt.ppm
 	$(PYTHON) $(ROOT)/../playemu/eve_frame.py $(ROOT)/build/ui-parity/plus.latest.peve $(ROOT)/build/ui-parity/plus.ppm
-	cmp $(ROOT)/build/ui-parity/k66.ppm $(ROOT)/build/ui-parity/rt.ppm
-	cmp $(ROOT)/build/ui-parity/k66.ppm $(ROOT)/build/ui-parity/plus.ppm
-	@echo "Moth display pixels match on K66, RT and Play+"
+	cmp $(ROOT)/build/ui-parity/rt.ppm $(ROOT)/build/ui-parity/plus.ppm
+	@echo "Fly display pixels match on RT and Play+"
 .PHONY: display-parity-integration
 
-sample-integration-k66: build/composer.elf $(ROOT)/build/qemu-sample-project.img
-	$(OBJCOPY) -O binary build/composer.elf build/composer.bin
-	$(PYTHON) $(ROOT)/tools/check_sample_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-k66 \
-		--elf build/composer.elf --image build/composer.bin \
-		--sd-card $(ROOT)/build/qemu-sample-project.img
 sample-integration-rt: m7-link-rt $(ROOT)/build/qemu-sample-project.img
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_sample_integration.py \
@@ -412,14 +377,8 @@ sample-integration-plus: m7-link-plus $(ROOT)/build/qemu-sample-project.img
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf --image build/lp_m7_plus/composer.bin \
 		--sd-card $(ROOT)/build/qemu-sample-project.img
-.PHONY: sample-integration-k66 sample-integration-rt sample-integration-plus
+.PHONY: sample-integration-rt sample-integration-plus
 
-din-integration-k66: build/composer.elf $(ROOT)/build/qemu-project.img
-	$(OBJCOPY) -O binary build/composer.elf build/composer.bin
-	$(PYTHON) $(ROOT)/tools/check_din_integration.py \
-		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-k66 \
-		--elf build/composer.elf --image build/composer.bin \
-		--sd-card $(ROOT)/build/qemu-project.img
 din-integration-rt: m7-link-rt $(ROOT)/build/qemu-project.img
 	$(OBJCOPY) -O binary build/lp_m7_rt/composer.elf build/lp_m7_rt/composer.bin
 	$(PYTHON) $(ROOT)/tools/check_din_integration.py \
@@ -432,7 +391,7 @@ din-integration-plus: m7-link-plus $(ROOT)/build/qemu-project.img
 		--qemu $(PLAYEMU_QEMU) --nm $(CROSS)nm --machine play-plus \
 		--elf build/lp_m7_plus/composer.elf --image build/lp_m7_plus/composer.bin \
 		--sd-card $(ROOT)/build/qemu-project.img
-.PHONY: din-integration-k66 din-integration-rt din-integration-plus
+.PHONY: din-integration-rt din-integration-plus
 
 plus-direct-button-integration: m7-link-plus $(ROOT)/build/qemu-project.img
 	$(OBJCOPY) -O binary build/lp_m7_plus/composer.elf build/lp_m7_plus/composer.bin
@@ -501,25 +460,11 @@ ifeq ($(LP_IMX_FATFS),1)
 $(LPB)/composer/engine/engines/wavetable_table.o: Makefile
 endif
 
-$(LPB)/composer/%.o: $(ROOT)/%.c
+$(LPB)/composer/%.o: $(ROOT)/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(APP_CFLAGS) $(OPT_OVERRIDE) $(APP_INC) -c $< -o $@
 
-LP_FONT_OBJ := $(LPB)/libplay/src/hal_display_font.o $(LPB)/libplay/src/hal_ui_font.o
-
-build/composer.elf: $(APP_OBJ) $(LP_MIDI_OBJ) $(LP_FONT_OBJ)
-	@mkdir -p build
-	$(CC) $^ $(LP_LINK) $(LP_LD_APP) -Wl,-Map=build/composer.map -o $@
-	$(SIZE) $@
-	$(PYTHON) $(ROOT)/tools/check_ramfunc.py $@ $(CROSS)objdump
-
-build/composer.bin: build/composer.elf
-	$(OBJCOPY) -O binary --gap-fill 0xFF $< $@
-
-IMAGE_NAME ?= moth
-
-image: build/composer.bin
-	$(call LP_IMAGE,build/composer.bin,$(IMAGE_NAME))
+image: firmware
 
 # Diagnostic variants of the same image (not for release):
 #   make P2_DEFINES="-DP2_DIAG=1" image   demo autostart, overload stop, FX bypass hold

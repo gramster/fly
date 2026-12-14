@@ -603,8 +603,6 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
     int mapped = slot && slot->mapped;
     int fixed = mapped && (k == 0 || k == 5);
     int has_dial = slot && (mapped || fixed);
-    uint32_t lbl_col = selected ? t->ink : t->softInk;
-    ui_role_t lbl_role = selected ? UI_ROLE_INK : UI_ROLE_GREY;
     int r, ring_w, dot_w;
     int cx = x0 + cw / 2;
     int cy = y0 + 14 + (ch - 28) / 2;
@@ -612,22 +610,17 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
 
     (void)compact;
 
-    /* The tile: dark and rounded (3 px corners erased back to the panel).
-     * Selected cells get a 1 px ink border instead of the old full-ink
-     * takeover, so the dial stays the star.  The corner erases are only
-     * drawn on the selected tile: faint-tile corners are invisible on the
-     * dark panel, and skipping them keeps a full 15-dial page far inside
-     * the EVE display-list budget (four rects per cell add up to 300 DL
-     * words on a full board). */
+    /* White labels and values stay readable across the whole board.
+     * Only the focused dial gets a rounded white outline. */
     if (selected) {
         gfx_rect(dl, x0, y0, x1, y1, t->ink, UI_ROLE_INK);
-        gfx_rect(dl, x0 + 1, y0 + 1, x1 - 1, y1 - 1, t->faint, UI_ROLE_FAINT);
+        gfx_rect(dl, x0 + 1, y0 + 1, x1 - 1, y1 - 1, t->paper, UI_ROLE_PAPER);
         gfx_rect(dl, x0, y0, x0 + 2, y0 + 2, t->paper, UI_ROLE_PAPER);
         gfx_rect(dl, x1 - 2, y0, x1, y0 + 2, t->paper, UI_ROLE_PAPER);
         gfx_rect(dl, x0, y1 - 2, x0 + 2, y1, t->paper, UI_ROLE_PAPER);
         gfx_rect(dl, x1 - 2, y1 - 2, x1, y1, t->paper, UI_ROLE_PAPER);
     } else {
-        gfx_rect(dl, x0, y0, x1, y1, t->faint, UI_ROLE_FAINT);
+        gfx_rect(dl, x0, y0, x1, y1, t->paper, UI_ROLE_PAPER);
     }
 
     if (!has_dial) {
@@ -647,12 +640,12 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
                      (slot->label[0]) ? slot->label : "-", UI_FONT_BT_8,
                      cw - 6);
     gfx_text_box(dl, x0 + 3, y0 + 3, cw - 6, 10, UI_ALIGN_CENTER,
-                 UI_FONT_BT_8, lbl_col, buf, lbl_role);
+                 UI_FONT_BT_8, t->ink, buf, UI_ROLE_INK);
     ui_mode_copy_fit(buf, (int)sizeof(buf),
                      (slot->value[0]) ? slot->value : "-", UI_FONT_BT_9,
                      cw - 6);
     gfx_text_box(dl, x0 + 3, y1 - 13, cw - 6, 10, UI_ALIGN_CENTER,
-                 UI_FONT_BT_9, lbl_col, buf, lbl_role);
+                 UI_FONT_BT_9, t->ink, buf, UI_ROLE_INK);
 
     /* The gauge ring: small and thin, centred in the band the label and
      * value leave free.  Hairline 1 px track, 1 px value arc and dots. */
@@ -673,7 +666,7 @@ void ui_mode_knob_cell_(ui_dl_t *dl, const ui_theme_t *t, int k,
 
         if (m < 2) m = 2;
         if (m > KNOB_ARC_PTS) m = KNOB_ARC_PTS;
-        gfx_strip(dl, xy, m, dot_w, t->softInk, UI_ROLE_GREY);
+        gfx_strip(dl, xy, m, dot_w, t->ink, UI_ROLE_INK);
     }
     if (slot->has_ghost) {
         float gn = ui_mode_clampf(slot->ghost_norm, 0.0f, 1.0f);

@@ -110,11 +110,12 @@ static void test_dial_board_pickup(void)
     ui_knob_slot_t slots[15];
     ui_dl_t dl;
     const ui_theme_t *t = ui_theme_bigtype();
-    int arc_count = -1;
+    int arc_count = -1, white_text = 0, black_cells = 0;
 
     ui_knob_slot_init15(slots);
     ui_knob_slot_set_range(&slots[3], "TUNE", "-12st", -24.0f, -24.0f, 24.0f,
                            0);
+    ui_knob_slot_set_range(&slots[4], "GAIN", "42", 42, 0, 100, 0);
     slots[3].norm = 0.25f;             /* the fixed-quarter value arc */
     slots[3].has_ghost = 1;
     slots[3].ghost_norm = 0.37f;
@@ -127,12 +128,19 @@ static void test_dial_board_pickup(void)
         const gfx_cmd_t *cmd = &dl.commands[i];
         int x, y;
 
+        if (cmd->type == GFX_CMD_RECT && cmd->rgb == 0 &&
+            cmd->data.rect.y0 >= 50 && cmd->data.rect.y1 <= 102 &&
+            cmd->data.rect.y1 - cmd->data.rect.y0 >= 50)
+            black_cells++;
         if (cmd->type == GFX_CMD_TEXT) {
+            if (cmd->rgb == 0xffffff && (!strcmp(cmd->data.text.text, "GAIN") ||
+                !strcmp(cmd->data.text.text, "42")))
+                white_text++;
             if (strstr(cmd->data.text.text, "PICKUP 37%"))
                 check(1, "the takeover pickup text is the ghost's 0-100");
             continue;
         }
-        if (cmd->type != GFX_CMD_STRIP || cmd->role != UI_ROLE_GREY ||
+        if (cmd->type != GFX_CMD_STRIP || cmd->role != UI_ROLE_INK ||
             cmd->data.strip.width_16th != 16)
             continue;
         x = cmd->data.strip.xy[0];
@@ -142,7 +150,8 @@ static void test_dial_board_pickup(void)
             arc_count = cmd->data.strip.count;   /* the arc, not a dot */
     }
     check(arc_count == 4, "a norm of 0.25 draws four of the thirteen points");
-    check(1, "the board drew");
+    check(white_text == 2, "unselected knob label and value are white");
+    check(black_cells == 5, "focused and unfocused tiles have black interiors");
 }
 
 static void test_push_actions(void)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create build/sim/sd_rack.img: the FAT32 card for the TAPE RACK
-screens in the PC simulator.
+screens in the host simulator or PlayEmu.
 
     python3 tools/mk_rack_sd.py [image]
 
@@ -111,24 +111,14 @@ class Fat:
 
     def flush(self):
         self.f.seek(self.fat_lba * self.bps)
-        self.f.write(self.fat)          # both FAT copies, contiguous
+        self.f.write(self.fat[:self.fat_sz * self.bps] * self.nfats)
 
 
-def main(path):
+def main(path, engines=None):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(b"\0" * SIZE)
-    mbr = bytearray(512)
-    mbr[446 + 4] = 0x0C
-    struct.pack_into("<I", mbr, 446 + 8, PART_LBA)
-    struct.pack_into("<I", mbr, 446 + 12, SIZE // 512 - PART_LBA)
-    mbr[510:512] = b"\x55\xaa"
-    with p.open("r+b") as f:
-        f.seek(0)
-        f.write(mbr)
-    subprocess.run(["mkfs.fat", "-F", "32", "--offset=%d" % PART_LBA,
-                    str(p)], check=True, stdout=subprocess.DEVNULL)
-
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] /
+                    "sdk/tests/fat32/mkimage.py"), str(p)], check=True)
     fs = Fat(p)
     root = fs.root_cluster
 
@@ -167,7 +157,18 @@ def main(path):
     put(loops, "BREAK2.WAV", wav_mono(18000))
     put(kits, "KIT01.WAV", wav_mono(9000))
 
+    if engines:
+        def folder(parent, name):
+            child = fs.alloc()
+            fs.add_dir_entry(parent, dir_entry(name, 0x10, child))
+            fs.add_dir_entry(child, dir_entry(".", 0x10, child))
+            fs.add_dir_entry(child, dir_entry("..", 0x10, parent))
+            return child
+        target = folder(folder(root, "MOTH"), "ENGINES")
+        for name in ("WT.MOT", "FM.MOT"):
+            put(target, name, (engines / name).read_bytes())
     fs.flush()
+    fs.f.close()
     print("created %s (FAT32, SAMPLES/ with 12 wavs + LOOPS/ + KITS/)" % p)
 
 

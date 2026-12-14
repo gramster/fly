@@ -408,8 +408,8 @@ static __attribute__((noinline)) void row_value(const ui_ctx_t *c,
     } else if (id == UI_SET_VERSION) {
         uint32_t bid = ui_settings_build_id();
 
-        if (bid) ui_snprintf(out, cap, MOTH_VERSION " B%04X", (unsigned)(bid & 0xFFFFu));
-        else ui_snprintf(out, cap, MOTH_VERSION);
+        if (bid) ui_snprintf(out, cap, FLY_VERSION " B%04X", (unsigned)(bid & 0xFFFFu));
+        else ui_snprintf(out, cap, FLY_VERSION);
     } else if (id == UI_SET_LOOP_MAX) {
         ui_snprintf(out, cap, "%u MS %s", (unsigned)ui_settings_loop_max_ms(),
                     ui_settings_loop_op());

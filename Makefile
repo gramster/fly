@@ -1,4 +1,4 @@
-# Moth: a 16-track polyphonic synth composer firmware for the Polyend Play.
+# Fly: a 16-track polyphonic synth composer firmware for the Polyend Play.
 #
 # This Makefile builds the host tests and tools (`make help`).  The board
 # image is built by apps/composer/Makefile.
@@ -61,7 +61,7 @@ all: test
 
 # ------------------------------------------------------------------ help ---
 help:
-	@echo "Moth host targets (the board image is built in apps/composer)"
+	@echo "Fly host targets (the board image is built in apps/composer)"
 	@echo ""
 	@echo "Host checks (no board needed):"
 	@echo "  test          build and run every host test, golden check and layering"
@@ -128,7 +128,7 @@ $(B)/test_ui_sound: tests/test_ui_sound.c $(UI_SOUND_SRC) apps/composer/pages/ui
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. $(COMPOSER_INC) $(filter %.c,$^) -lm -o $@
 
-$(B)/test_ui_popup: tests/test_ui_popup.c apps/composer/core/app_knobs.c \
+$(B)/test_ui_popup: tests/test_ui_popup.c apps/composer/pages/ui_project.c apps/composer/core/app_knobs.c \
                      apps/composer/pages/ui_session.c apps/composer/control/session_view.c \
                      apps/composer/frame/ui_popup.c $(UI_SOUND_SRC) \
                      apps/composer/pages/ui_sample_rack.c \
@@ -881,7 +881,7 @@ $(B)/test_ui_sample_rack: tests/test_ui_sample_rack.c \
 	@mkdir -p $(B)
 	$(HOSTCC) $(HOST_CFLAGS) -I. $(COMPOSER_INC) $(filter %.c,$^) -lm -o $@
 
-$(B)/test_knob_dispatch: tests/test_knob_dispatch.c apps/composer/core/app_knobs.c \
+$(B)/test_knob_dispatch: tests/test_knob_dispatch.c apps/composer/pages/ui_project.c apps/composer/core/app_knobs.c \
                         apps/composer/pages/ui_session.c apps/composer/control/session_view.c \
                         apps/composer/pages/gen_board.c apps/composer/pages/gen_board_data.c \
                         apps/composer/pages/gen_board_page.c \

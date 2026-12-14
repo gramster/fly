@@ -1,24 +1,12 @@
 #!/usr/bin/env python3
-"""Capture the screenshots for docs/MANUAL.md from the PC simulator (the twin).
-
-    tools/manual_shots.py [--sim PATH] [--out DIR] [scenario ...]
-
-Each scenario is a short list of panel actions.  It is written as a
-simulator-harness script (MOTH_HARNESS, see apps/composer/core/sim_harness.c),
-the firmware runs it headless, and every `shot` produces the 320x240 screen
-plus the 8x20 pad LED colours.  The two are composed into one picture:
-the screen at 2x on the left and the pad grid, with its LEDs, on the right.
-
-The picture is a function of the firmware only: re-run this script after a UI
-change and the manual's pictures follow.  Nothing here touches the SD card of
-a real board.
+"""Capture Fly on PlayEmu using QMP panel events, display RAM and pad LEDs.
+Run after building the kit. Requires Pillow and a sibling playemu checkout.
 """
-from __future__ import annotations
-
+import time
+from check_m7_integration import reply, pointer, shift, led_frame
+import mk_rack_sd
 import argparse
 import os
-import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,10 +15,6 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SIM = ROOT / "apps/composer/build/sim/composer"
-SD_TEMPLATE = None          # a FAT32 card image copied into every run
-BLANK_TEMPLATE = None       # an empty card (project saves work on it)
-
 # ----------------------------------------------------------------- panel ----
 # Column 19 / 20 (1-based) are the two right-hand pad columns; columns 17 and
 # 18 select a track; 1..16 is the 8x16 grid.
@@ -45,19 +29,10 @@ KEY = {"A": 0, "B": 3, "PREV": 7, "PLAY": 8, "NEXT": 9,
 
 
 class Script:
-    """Builds a harness script and remembers which shots it asked for."""
+    """Collect panel gestures and screenshot requests in playback order."""
 
-    def __init__(self, boot=2500, card="rack"):
-        self.card = card
+    def __init__(self, boot=2500):
         self.lines = ["wait %d" % boot]
-        self.shots: list[str] = []
-
-    # -- raw ---------------------------------------------------------------
-    def wait(self, ms=300):
-        self.lines.append("wait %d" % ms)
-
-    def raw(self, line):
-        self.lines.append(line)
 
     # -- pads --------------------------------------------------------------
     def pad(self, row, col, wait=300):
@@ -119,34 +94,15 @@ class Script:
 
     # -- pictures ----------------------------------------------------------
     def shot(self, name, wait=250):
-        self.lines += ["wait %d" % wait, "shot %s" % name, "leds"]
-        self.shots.append(name)
-
-    def text(self):
-        return "\n".join(self.lines + ["quit"]) + "\n"
-
+        self.lines += ["wait %d" % wait, "shot %s" % name]
 
 # --------------------------------------------------------------- composing --
 def _font(size):
-    for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    for p in ("/System/Library/Fonts/Menlo.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
               "/usr/share/fonts/dejavu/DejaVuSansMono.ttf"):
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
-
-
-def parse_leds(log: str):
-    """Return the list of 8x20 LED frames, one per `leds` line, in order."""
-    frames = []
-    for line in log.splitlines():
-        if not line.startswith("leds "):
-            continue
-        vals = re.findall(r"(\d+),(\d+),(\d+)", line)
-        if len(vals) != 160:
-            continue
-        frames.append([[tuple(int(x) for x in vals[r * 20 + c])
-                        for c in range(20)] for r in range(8)])
-    return frames
 
 
 def led_colour(v, off=(34, 34, 40)):
@@ -195,47 +151,6 @@ def compose(screen_png: Path, frame, out: Path, scale=2, with_grid=True):
 
 
 # ------------------------------------------------------------------ runner --
-def run(script: Script, sim: Path, workdir: Path, timeout=240):
-    workdir.mkdir(parents=True, exist_ok=True)
-    out = workdir / "out"
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir()
-    sd = workdir / "sd.img"
-    tpl = BLANK_TEMPLATE if script.card == "blank" else SD_TEMPLATE
-    if tpl and Path(tpl).exists():
-        shutil.copyfile(tpl, sd)
-    (workdir / "h.txt").write_text(script.text())
-    (workdir / "w.txt").write_text("wait 600000\n")
-    env = dict(os.environ, MOTH_HARNESS=str(workdir / "h.txt"),
-               MOTH_HARNESS_OUT=str(out))
-    p = subprocess.run([str(sim), "--headless", "--script",
-                        str(workdir / "w.txt"), "--sd",
-                        str(workdir / "sd.img")],
-                       cwd=str(workdir), env=env, timeout=timeout,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True)
-    log = (out / "log.txt").read_text() if (out / "log.txt").exists() else ""
-    errs = [l for l in log.splitlines() if l.startswith("error")]
-    if p.returncode != 0 or errs:
-        print("  sim rc=%s %s" % (p.returncode, errs[:3]), file=sys.stderr)
-    return out, log
-
-
-def render(script, name_to_png: dict, sim, workdir, outdir, scale=2,
-           with_grid=True):
-    out, log = run(script, sim, workdir)
-    frames = parse_leds(log)
-    for i, name in enumerate(script.shots):
-        png = out / (name + ".png")
-        if not png.exists():
-            print("  missing", name, file=sys.stderr)
-            continue
-        fr = frames[i] if i < len(frames) else [[(0, 0, 0)] * 20] * 8
-        compose(png, fr, outdir / (name + ".png"), scale, with_grid)
-    return log
-
-
 # --------------------------------------------------------------- scenarios --
 GEN_NAMES = ["STEP", "ANTS", "ARP", "CALL", "CANON", "CONDUCTOR", "ECA",
              "EUCLID", "LIFE", "LIQUID", "LOGISTIC", "LSYS", "MARKOV",
@@ -271,16 +186,24 @@ def sc_overview():
 def sc_step():
     s = Script()
     s.page("STEP")
-    s.shot("step_carousel")
     s.push()
     s.shot("step_board")
     for (r, c) in [(1, 1), (1, 5), (1, 9), (1, 13), (2, 3), (2, 7), (3, 11)]:
         s.grid(r, c)
     s.shot("step_steps")
+    s.hold(1, 1)
+    s.shot("step_held")
+    s.release(1, 1)
+    s.lines += ["shift 1", "wait 150"]
+    s.grid(1, 5)
+    s.lines += ["shift 0", "wait 150"]
+    s.knob(2, 4, 1500)
+    s.shot("step_edited")
+    s.push()
     s.hold(2, 7, 700)
     s.release(2, 7, 500)
     s.shot("step_lock")
-    s.knob(1, 3)
+    s.knob(1, 8)
     s.shot("step_lock_note")
     s.knob(2, -20)
     s.shot("step_lock_vel")
@@ -315,7 +238,7 @@ def sc_gen():
     s.push()
     for i in range(1, 18):
         s.shift("PREV")
-        s.enc(1)
+        s.enc(1, 550)
         if i in (1, 7, 12):
             s.shot("gen_carousel_%02d" % i, 150)
         s.push(500)
@@ -324,10 +247,12 @@ def sc_gen():
             s.grid(1, 1)
             s.grid(3, 5)
             s.shot("gen_lock_pads")
-            s.tap("PAT", 500)
-            s.shot("gen_randomize")
-            s.shift("PAT", 500)
-            s.shot("gen_mutate")
+    # Randomization can change the source. Capture it after the gallery.
+    s.tap("PAT", 500)
+    s.shot("gen_randomize")
+    s.shift("PAT", 500)
+    s.shot("gen_mutate")
+
     return s
 
 
@@ -335,14 +260,15 @@ def sc_gen():
 def sc_sound():
     s = Script()
     s.page("SOUND")
+    s.push(700)
+    s.shot("sound_presets")
+    s.push(700)
     s.shot("sound_wt_core")
     s.hold(5, 3, 400)
     s.shot("sound_audition")
     s.release(5, 3, 200)
     s.next(1)
     s.shot("sound_wt_env")
-    s.knob(5, 3)
-    s.shot("sound_wt_env_target")
     s.shift("PREV")
     s.shot("sound_engine_carousel")
     s.enc(1)
@@ -351,12 +277,12 @@ def sc_sound():
     s.shot("sound_engine_choose")
     # FM on T2, drums on T3, sample on T4 (T1 stays wavetable)
     choose_engine(s, 2, 1)
-    s.next(1)
+    s.push(700)
     s.shot("sound_fm_core")
     s.next(1)
     s.shot("sound_fm_env")
     choose_engine(s, 3, 2)
-    s.next(1)
+    s.push(700)
     s.hold(7, 2, 300)
     s.shot("sound_drums_pads")
     s.release(7, 2, 200)
@@ -364,17 +290,17 @@ def sc_sound():
     s.next(1)
     s.shot("sound_drums_dyn")
     choose_engine(s, 4, 3)
-    s.next(1)
     s.shot("sound_sample_rack")
     s.push(600)
     s.shot("sound_sample_browser")
     s.enc(2)
     s.shot("sound_sample_browser2")
     s.push(900)
-    s.push(900)
     s.shot("sound_sample_loaded")
     s.next(1)
     s.shot("sound_sample_play")
+    s.next(1)
+    s.shot("sound_loop")
     s.next(1)
     s.shot("sound_sample_env")
     return s
@@ -428,11 +354,8 @@ def sc_autom():
     s.tap("B", 300)
     s.shot("autom_bypass")
     s.tap("B", 300)
-    s.enc(1)
+    s.enc(2)
     s.shot("autom_length")
-    s.next(1)
-    s.shot("autom_page2")
-    s.prev(1)
     s.tap("A", 300); s.tap("A", 300); s.tap("A", 300); s.tap("A", 300)
     s.tap("COPY", 500)
     s.shot("autom_copied")
@@ -460,6 +383,7 @@ def sc_mix():
     s.shot("mix_send_b")
     s.lines += ["shift 1", "wait 150"]
     s.grid(1, 6, 300)
+    s.grid(1, 7, 300)
     s.lines += ["shift 0", "wait 300"]
     s.shot("mix_staged")
     return s
@@ -501,8 +425,6 @@ def sc_fx():
     s.enc(3)
     s.shot("fx_insert_pick")
     s.push(600)
-    s.shot("fx_insert_loaded")
-    s.next(1)
     s.shot("fx_insert_board")
     s.shift("PREV", 500)
     s.shot("fx_back")
@@ -574,16 +496,16 @@ def sc_settings():
 
 @scenario
 def sc_projects():
-    s = Script(card="blank")
+    s = Script()
     s.page("STEP")
     s.push()
     for (r, c) in [(1, 1), (1, 5), (1, 9), (1, 13)]:
         s.grid(r, c)
-    s.tap("SAVE", 800)
+    s.tap("SAVE", 350)
     s.shot("save_toast")
     s.shift("SAVE", 700)
     s.shot("proj_open")
-    s.enc(-1)                             # DELETE -> SAVE AS
+    s.enc(-2)                             # current project -> SAVE AS
     s.shot("proj_saveas")
     s.push(800)
     s.shot("proj_name_entry")
@@ -621,7 +543,7 @@ def sc_misc():
 
 # ------------------------------------------------------------ panel map -----
 def panel_map(out: Path):
-    """A schematic of the controls with their Moth names (not to scale)."""
+    """A schematic of the controls with their Fly names (not to scale)."""
     W, H = 1470, 520
     im = Image.new("RGB", (W, H), (24, 24, 28))
     d = ImageDraw.Draw(im)
@@ -702,33 +624,100 @@ def panel_map(out: Path):
     im.save(out)
 
 
+# Panel centres in PlayEmu's 1536 x 1128 headless skin.
+KEY_XY = [(117,162),(1286,150),(1425,150),(117,294),(1286,280),(1425,280),
+          (117,410),(234,410),(340,410),(446,410),(1425,410),(1286,410)]
+PAD_X = [113,183,252,321,391,461,530,599,669,738,808,877,943,1013,1082,1151,1221,1291,1360,1429]
+PAD_Y = [533,602,671,741,813,882,951,1021]
+
+
+def button(proc, kind, down):
+    reply(proc, {"execute": "input-send-event", "arguments": {"events": [
+        {"type": "btn", "data": {"button": kind, "down": down}}]}})
+
+
+def tap(proc, xy, kind="left"):
+    pointer(proc, *xy)
+    button(proc, kind, True)
+    time.sleep(.14)
+    button(proc, kind, False)
+
+
+def run(proc, script, prefix, out):
+    from eve_frame import load_snapshot, EveRenderer
+    renderer = EveRenderer()
+    for line in script.lines:
+        cmd, *fields = line.split()
+        if cmd == "shot":
+            name = fields[0]
+            pixels = renderer.render(*load_snapshot(prefix.with_suffix(".latest.peve")))
+            raw = led_frame(prefix.with_suffix(".latest.pled"), "play-rt")
+            frame = [[tuple(raw[i:i+3]) for i in range(r*120, (r+1)*120, 6)]
+                     for r in range(8)]
+            img = prefix.parent / (name + ".png")
+            Image.frombytes("RGB", (320, 240), pixels).save(img)
+            compose(img, frame, out / img.name)
+            print(name, flush=True)
+            continue
+        args = list(map(int, fields))
+        if cmd == "wait":
+            time.sleep(args[0] / 1000)
+        elif cmd in ("press", "release", "pad"):
+            row, col = args
+            tap(proc, (PAD_X[col-1], PAD_Y[row-1]), "left" if cmd == "pad" else "right")
+        elif cmd in ("tap", "push"):
+            tap(proc, KEY_XY[6 if cmd == "push" else args[0]])
+        elif cmd == "shift":
+            shift(proc, bool(args[0]))
+        elif cmd in ("turn", "enc"):
+            if cmd == "enc":
+                pointer(proc, *KEY_XY[6])
+            else:
+                k = args[0] - 1
+                pointer(proc, 593 + 140*(k % 5), 150 + 130*(k // 5))
+            wheel = "wheel-up" if args[-1] > 0 else "wheel-down"
+            for _ in range(abs(args[-1])):
+                button(proc, wheel, True)
+                button(proc, wheel, False)
+                time.sleep(.09)
+        else:
+            raise ValueError(line)
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sim", default=str(DEFAULT_SIM))
-    ap.add_argument("--out", default=str(ROOT / "docs/manual/img"))
-    ap.add_argument("--work", default=None)
-    ap.add_argument("--scale", type=int, default=2)
-    ap.add_argument("--no-grid", action="store_true")
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--playemu", type=Path, default=ROOT.parent / "playemu")
+    ap.add_argument("--out", type=Path, default=ROOT / "docs/manual/img")
     ap.add_argument("names", nargs="*")
     a = ap.parse_args()
-    outdir = Path(a.out)
-    outdir.mkdir(parents=True, exist_ok=True)
-    work = Path(a.work or tempfile.mkdtemp(prefix="manual_shots_"))
-    work.mkdir(parents=True, exist_ok=True)
-    global SD_TEMPLATE, BLANK_TEMPLATE
-    SD_TEMPLATE = work / "card.img"
-    BLANK_TEMPLATE = work / "blank.img"
-    subprocess.run([sys.executable, str(ROOT / "sdk/tests/fat32/mkimage.py"),
-                    str(BLANK_TEMPLATE)], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([sys.executable, str(ROOT / "tools/mk_rack_sd.py"),
-                    str(SD_TEMPLATE)], check=True, stdout=subprocess.DEVNULL)
-    names = a.names or list(SCENARIOS)
-    for n in names:
-        print("scenario", n)
-        render(SCENARIOS[n](), None, Path(a.sim), work / n, outdir,
-               a.scale, not a.no_grid)
-    if not a.names:
-        panel_map(outdir / "panel_map.png")
+    a.out.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(a.playemu))
+    kit = ROOT / "build/fly-firmware"
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        subprocess.run([a.playemu / ".build/ppf-extract", kit / "PolyendPlay_Fly.ppf",
+                        work], check=True)
+        sd = work / "card.img"
+        mk_rack_sd.main(sd, kit / "Play/Moth/Engines")
+        for name in a.names or SCENARIOS:
+            script = SCENARIOS[name]()
+            prefix = work / name
+            command = [a.playemu / ".qemu-src/build/qemu-system-arm",
+                       "-M", "play-rt,audiodev=play", "-audiodev", "none,id=play",
+                       "-display", "none", "-monitor", "none", "-serial", "null",
+                       "-serial", "null", "-qmp", "stdio", "-kernel", work / "play-rt.bin",
+                       "-drive", f"if=sd,format=raw,file={sd},snapshot=on"]
+            env = dict(os.environ, PLAY_BOOTLOADER_CLOCKS="1", PLAY_EVE_SNAPSHOT=str(prefix),
+                       PLAY_EVE_SNAPSHOT_MAX="0", PLAY_EVE_SNAPSHOT_LATEST="1")
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=env, text=True) as proc:
+                try:
+                    reply(proc, {"execute":"qmp_capabilities"})
+                    run(proc, script, prefix, a.out)
+                finally:
+                    proc.terminate()
+        if not a.names:
+            panel_map(a.out / "panel_map.png")
 
 
 if __name__ == "__main__":

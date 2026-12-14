@@ -1,9 +1,9 @@
-name: Moth firmware
+name: Fly firmware
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['imx-v*']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -15,6 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
       - name: Reject tracked Polyend firmware
@@ -32,7 +33,7 @@ jobs:
           echo '463df9665c246fa13bab2102115bbf83440661b6eb70b44f3dfd4712ca30037a  arm.tar.xz' | sha256sum -c -
           tar -xf arm.tar.xz
           echo "$PWD/$name/bin" >> "$GITHUB_PATH"
-      - name: Test SDK and build K66, RT and Play+
+      - name: Test SDK and build Fly RT, Play+ and frozen companion
         run: |
           make -C sdk m7-image-test keypad-partial-test imx-core-clock-test imx-time-rate-test
           cc -O2 -DPLAY=1 -ffp-contract=off -Iengine -I. -ffunction-sections -fdata-sections \
@@ -42,38 +43,38 @@ jobs:
           make build/test_shared_voices
           ./build/test_shared_voices
           sh tools/build_imx_kit.sh
-          python3 tests/test_moth_bundle.py
+          python3 tests/test_fly_bundle.py
           python3 -m venv "$RUNNER_TEMP/arm-test"
           "$RUNNER_TEMP/arm-test/bin/pip" install unicorn==2.1.4 pyelftools==0.32
           "$RUNNER_TEMP/arm-test/bin/python" tests/test_arm_modules.py
-      - name: Archive verified Moth updates
-        working-directory: build/moth-firmware
+      - name: Archive verified Fly updates
+        working-directory: build/fly-firmware
         run: |
           sha256sum -c SHA256SUMS
-          zip -qr ../moth-firmware.zip split_presets.py Play/Moth/Presets PlayPlus/Moth/Presets PolyendPlay_Moth.ppf PlayPlus_Moth.ppf \
+          zip -qr ../fly-firmware.zip split_presets.py Play/Moth/Presets PlayPlus/Moth/Presets PolyendPlay_Fly.ppf PlayPlus_Fly.ppf \
             LICENSE THIRD_PARTY.md README.md REVISION SHA256SUMS licenses/*.txt licenses/puff.h \
             sdk/LICENSE sdk/THIRD_PARTY.md Play/Moth/Engines/* PlayPlus/Moth/Engines/*
-      - name: Upload PolyendPlay_Moth.ppf
+      - name: Upload PolyendPlay_Fly.ppf
         uses: actions/upload-artifact@v7
         with:
-          path: build/moth-firmware/PolyendPlay_Moth.ppf
+          path: build/fly-firmware/PolyendPlay_Fly.ppf
           archive: false
           if-no-files-found: error
-      - name: Upload PlayPlus_Moth.ppf
+      - name: Upload PlayPlus_Fly.ppf
         uses: actions/upload-artifact@v7
         with:
-          path: build/moth-firmware/PlayPlus_Moth.ppf
+          path: build/fly-firmware/PlayPlus_Fly.ppf
           archive: false
           if-no-files-found: error
-      - name: Upload moth-firmware.zip
+      - name: Upload fly-firmware.zip
         uses: actions/upload-artifact@v7
         with:
-          path: build/moth-firmware.zip
+          path: build/fly-firmware.zip
           archive: false
           if-no-files-found: error
 
   draft:
-    if: startsWith(github.ref, 'refs/tags/imx-v')
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: firmware
     runs-on: ubuntu-24.04
     permissions:
@@ -81,15 +82,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: moth-firmware.zip
+          name: fly-firmware.zip
           skip-decompress: true
       - name: Create draft release for review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          unzip -q moth-firmware.zip
+          unzip -q fly-firmware.zip
           sha256sum -c SHA256SUMS
-          sha256sum *.ppf moth-firmware.zip > SHA256SUMS.txt
+          sha256sum *.ppf fly-firmware.zip > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Moth $GITHUB_REF_NAME" --notes "Experimental Moth updates for Play (K66 and RT) and Play+. Read README.md before installing." \
-            PolyendPlay_Moth.ppf PlayPlus_Moth.ppf moth-firmware.zip SHA256SUMS.txt
+            --title "Fly $GITHUB_REF_NAME" --notes "Experimental Fly updates for Play RT and Play+. Read README.md before installing." \
+            PolyendPlay_Fly.ppf PlayPlus_Fly.ppf fly-firmware.zip SHA256SUMS.txt

@@ -793,7 +793,7 @@ static int arc_count_for_cell(const ui_dl_t *dl, int knob)
         const gfx_cmd_t *cmd = &dl->commands[i];
         int x, y;
 
-        if (cmd->type != GFX_CMD_STRIP || cmd->role != UI_ROLE_GREY ||
+        if (cmd->type != GFX_CMD_STRIP || cmd->role != UI_ROLE_INK ||
             cmd->data.strip.count < 2)
             continue;
         x = cmd->data.strip.xy[0];

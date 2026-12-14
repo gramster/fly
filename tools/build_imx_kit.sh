@@ -1,12 +1,12 @@
 #!/bin/sh
-# Run from the Moth root in a clean recursive checkout.
+# Run from the Fly root in a clean recursive checkout.
 set -eu
-out=build/moth-firmware
+out=build/fly-firmware
 mkdir -p build
 mkdir "$out"
-make -j4 -C apps/composer IMAGE_NAME=moth m7-package-rt m7-package-plus
+make -j4 -C apps/composer m7-package-rt m7-package-plus
 app=apps/composer/build
-cp "$app/lp_m7_rt_bundle/PolyendPlay_Moth.ppf" "$app/lp_m7_plus/PlayPlus_Moth.ppf" "$out/"
+cp "$app/lp_m7_rt_bundle/PolyendPlay_Fly.ppf" "$app/lp_m7_plus/PlayPlus_Fly.ppf" "$out/"
 mkdir -p "$out/Play" "$out/PlayPlus"
 cp -R "$app/lp_m7_rt_bundle/Moth" "$out/Play/"
 cp -R "$app/lp_m7_plus/Moth" "$out/PlayPlus/"
@@ -18,7 +18,7 @@ for board in Play PlayPlus; do
     done
 done
 cp tools/split_presets.py "$out/"
-python3 tools/check_moth_bundle.py "$app" "$out"
+python3 tools/check_fly_bundle.py "$app" "$out"
 mkdir -p "$out/sdk" "$out/licenses"
 cp sdk/LICENSE sdk/THIRD_PARTY.md "$out/sdk/"
 cp licenses/TrackerCE.txt licenses/OFL.txt ui/puff.h "$out/licenses/"
@@ -30,6 +30,8 @@ if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
     echo "Local working tree changes included" >> "$out/REVISION"
 fi
 git -C sdk rev-parse HEAD >> "$out/REVISION"
+python3 -B -c 'from tools.legacy_companion import BASE, SDK; print("Moth companion", BASE, SDK)' >> "$out/REVISION"
+grep '^#define FLY_VERSION ' apps/composer/core/version.h >> "$out/REVISION"
 "${CROSS:-arm-none-eabi-}gcc" --version >> "$out/REVISION"
 (cd "$out" && python3 - <<'PY'
 from hashlib import sha256

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Moth is MIT-licensed (see [`LICENSE`](LICENSE)).  It includes the following
+Fly is derived from [Moth](https://github.com/cliffordmanasseh/moth) by Clifford Manasseh and is MIT-licensed (see [`LICENSE`](LICENSE)).  It includes the following
 third-party material under its own licence.
 
 ## Inter Tight font

@@ -7,23 +7,23 @@
 
 /* Wordmark geometry, shared by the early (font-free) frame and the full
  * splash so the red dot never moves when the fonts arrive.  The dot is an
- * 8 x 8 square after MOTH, its bottom on the wordmark baseline (text top +
+ * 8 x 8 square after FLY, its bottom on the wordmark baseline (text top +
  * font ascent).  gfx_text_w() reads only the static width table, so the
  * early frame still issues no text command. */
-#define MOTH_Y    70
+#define FLY_Y    70
 #define DOT_SIZE  8
 #define DOT_GAP   6
 
-static int moth_x(int w_moth)
+static int fly_x(int w_fly)
 {
-    return (W - (w_moth + DOT_GAP + DOT_SIZE)) / 2;   /* centre MOTH + dot */
+    return (W - (w_fly + DOT_GAP + DOT_SIZE)) / 2;   /* centre FLY + dot */
 }
 
-static void moth_dot(ui_dl_t *dl, const ui_theme_t *t)
+static void fly_dot(ui_dl_t *dl, const ui_theme_t *t)
 {
-    const int w_moth = gfx_text_w(UI_FONT_BT_48, "MOTH");
-    const int x0 = moth_x(w_moth) + w_moth + DOT_GAP;
-    const int y1 = MOTH_Y + ui_fonts[ui_font_face(UI_FONT_BT_48)].ascent;
+    const int w_fly = gfx_text_w(UI_FONT_BT_48, "FLY");
+    const int x0 = fly_x(w_fly) + w_fly + DOT_GAP;
+    const int y1 = FLY_Y + ui_fonts[ui_font_face(UI_FONT_BT_48)].ascent;
 
     gfx_rect(dl, x0, y1 - DOT_SIZE, x0 + DOT_SIZE, y1, t->red, UI_ROLE_NOW);
 }
@@ -41,7 +41,7 @@ void boot_splash_draw_early(ui_dl_t *dl, const ui_theme_t *t)
     const int bar_x = (W - bar_w) / 2, bar_y = 170;
 
     ui_frame_begin(dl, t);                       /* full-screen paper */
-    moth_dot(dl, t);
+    fly_dot(dl, t);
     gfx_rect(dl, bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, t->faint,
              UI_ROLE_FAINT);
 }
@@ -52,20 +52,20 @@ void boot_splash_draw(ui_dl_t *dl, const ui_theme_t *t, int pct,
     const int bar_w = 200, bar_h = 4;
     const int bar_x = (W - bar_w) / 2, bar_y = 170;
     int fill;
-    int w_moth;
+    int w_fly;
 
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
 
     ui_frame_begin(dl, t);                       /* full-screen paper */
 
-    /* Wordmark: MOTH in ink, one word, centred, with the red "now" dot. */
-    w_moth = gfx_text_w(UI_FONT_BT_48, "MOTH");
-    gfx_text(dl, moth_x(w_moth), MOTH_Y, UI_FONT_BT_48, t->ink, "MOTH",
+    /* Wordmark: FLY in ink, one word, centred, with the red "now" dot. */
+    w_fly = gfx_text_w(UI_FONT_BT_48, "FLY");
+    gfx_text(dl, fly_x(w_fly), FLY_Y, UI_FONT_BT_48, t->ink, "FLY",
              UI_ROLE_INK);
 
     /* Accent: the red "playing" dot, after the wordmark, on its baseline. */
-    moth_dot(dl, t);
+    fly_dot(dl, t);
 
     /* Progress bar: grey track, ink fill. */
     gfx_rect(dl, bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, t->faint,

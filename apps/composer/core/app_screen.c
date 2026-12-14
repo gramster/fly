@@ -1210,7 +1210,7 @@ UI_SIZE void boot_screen(const char *stage)
         boot_stage_info(stage, &pct, &label);
         ui_dl_init(&g_ui_dl);
         boot_splash_draw(&g_ui_dl, ui_theme_bigtype(), pct, label,
-                         "V" MOTH_VERSION);
+                         "V" FLY_VERSION);
         ui_backend_hal_render(&g_ui_dl);
         (void)display_seen_after_draw();
         return;

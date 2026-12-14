@@ -40,7 +40,7 @@ def main():
     parser.add_argument("release", type=Path)
     args = parser.parse_args()
     app = args.app
-    k66 = bytearray(export(app / "composer.elf", "--gap-fill", "0xff").ljust(WINDOW, b"\xff"))
+    k66 = bytearray(export(app / "legacy/apps/composer/build/composer.elf", "--gap-fill", "0xff").ljust(WINDOW, b"\xff"))
     if k66[APP_ID_OFFSET:APP_ID_OFFSET+4] != bytes(4):
         raise ValueError("missing empty K66 build ID")
     struct.pack_into("<I", k66, APP_ID_OFFSET, app_id_crc(k66))
@@ -48,15 +48,15 @@ def main():
     entry = export(rt / "entry.elf", "-j", ".text")
     plus = app / "lp_m7_plus/composer.elf"
     play = rt / "composer.elf"
-    check_streams(args.release / "PolyendPlay_Moth.ppf", [
+    check_streams(args.release / "PolyendPlay_Fly.ppf", [
         (0, companion(k66)),
         (0x60020000, application("rt", export(play), play.read_bytes(), entry))])
-    check_streams(args.release / "PlayPlus_Moth.ppf", [
+    check_streams(args.release / "PlayPlus_Fly.ppf", [
         (0x60030000, application("plus", export(plus), plus.read_bytes()))])
     check_modules(play, args.release / "Play/Moth/Engines")
     check_modules(plus, args.release / "PlayPlus/Moth/Engines")
     print("Verified both FM and WT module sets")
-    print("Verified Play K66, RT entry, RT application and Play+ against linked Moth ELFs")
+    print("Verified Play K66, RT entry, RT application and Play+ against frozen Moth and Fly ELFs")
 
 
 if __name__ == "__main__":
