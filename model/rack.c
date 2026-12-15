@@ -200,7 +200,7 @@ static void rack_finish_job(void)
             if (s_busy_eco) (void)sample_pool_set_eco(slot, 1);
             if (slot >= s_count) s_count = slot + 1;
             rack_fill_meta(slot, s_busy_path, s_busy_eco, 1);
-        } else if (slot < s_count) {
+        } else if (slot < s_count && s_slots[slot].loaded != 1) {
             /* Missing/undecodable file: do not retry forever on boot. */
             s_slots[slot].loaded = 2;
         }

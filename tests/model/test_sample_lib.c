@@ -259,6 +259,21 @@ static void test_pool_capacity(void)
     CHECK(sample_pool_add_at(8, big_pcm, 500000u, 1, 44100.0f, 60) == -1,
           "allocation past 12 MiB fails cleanly");
 
+    CHECK(sample_pool_count() == 8, "failed add leaves slot count alone");
+    CHECK(sample_pool_add_at(0, big_pcm, 500000u, 2, 44100.0f, 60) == -1,
+          "stereo replacement exceeds pool");
+    CHECK(sample_pool_get_mut(0) && sample_pool_get(0)->channels == 1 &&
+          sample_pool_bytes_used() == 12000000u, "failed replacement preserves original");
+    sample_pool_reset();
+
+    int16_t a[128] = {11}, b[128] = {22}, c[128] = {33};
+    sample_pool_add_at(0, a, 128, 1, 44100.0f, 60);
+    sample_pool_add_at(1, b, 128, 1, 44100.0f, 60);
+    sample_pool_add_at(2, c, 128, 1, 44100.0f, 60);
+    sample_pool_add_at(0, a, 128, 1, 44100.0f, 60);
+    sample_pool_remove(2);
+    CHECK(sample_pool_get(0)->pcm[0] == 11 && sample_pool_get(1)->pcm[0] == 22,
+          "compaction after replace preserves PCM in both slots");
     sample_pool_reset();
 }
 

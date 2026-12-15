@@ -214,17 +214,31 @@ SMP_COLD static void sample_pool_transients(int id)
 
 /* --------------------------------------------------------------- pool ops --- */
 
+static const int16_t *entry_start(const sample_entry_t *e)
+{
+    return e->eco ? e->pcm_dec : e->pcm;
+}
+
 static void sample_pool_compact(void)
 {
     uint32_t dst = 0;
-    int i;
-
-    for (i = 0; i < s_pool_count; i++) {
+    /* Replacements are appended, so slot order can differ from PCM order.
+     * Move lowest addresses first to avoid overwriting an unread sample. */
+    uint8_t order[SAMPLE_POOL_MAX_SAMPLES];
+    int count = 0;
+    for (int i = 0; i < s_pool_count; i++) {
         sample_entry_t *e = &s_entries[i];
-        uint32_t words;
-
-        if (!e->in_use || !e->frames || e->words == 0) continue;
-        words = entry_words(e);
+        if (!e->in_use || !e->frames || !e->words) continue;
+        int pos = count++;
+        while (pos && entry_start(&s_entries[order[pos - 1]]) > entry_start(e)) {
+            order[pos] = order[pos - 1];
+            --pos;
+        }
+        order[pos] = (uint8_t)i;
+    }
+    for (int i = 0; i < count; ++i) {
+        sample_entry_t *e = &s_entries[order[i]];
+        uint32_t words = entry_words(e);
         if (e->eco) {
             if (e->pcm_dec && e->pcm_dec != s_pool_pcm + dst)
                 memmove(s_pool_pcm + dst, e->pcm_dec,
@@ -501,6 +515,11 @@ SMP_COLD static int sample_pool_install(int id, const int16_t *pcm, uint32_t fra
         return -1;
     if (id < 0 || id >= SAMPLE_POOL_MAX_SAMPLES) return -1;
 
+    /* Check full and decimated storage before touching the old slot. */
+    uint32_t reclaim = s_entries[id].in_use ? s_entries[id].words : 0;
+    uint64_t needed = ((uint64_t)frames + (frames + 1ull) / 2u) * channels;
+    if (needed > SAMPLE_POOL_MAX_WORDS - s_pool_allocated_words + reclaim)
+        return -1;
     if (s_pool_count <= id) {
         for (i = s_pool_count; i <= id; i++)
             memset(&s_entries[i], 0, sizeof s_entries[i]);
@@ -523,9 +542,6 @@ SMP_COLD static int sample_pool_install(int id, const int16_t *pcm, uint32_t fra
         uint32_t total = words_full + words_dec;
         int16_t *base;
 
-        if (total > SAMPLE_POOL_MAX_WORDS ||
-            s_pool_allocated_words > SAMPLE_POOL_MAX_WORDS - total)
-            return -1;
         base = &s_pool_pcm[s_pool_allocated_words];
         entry->pcm = base;
         entry->pcm_dec = base + words_full;
