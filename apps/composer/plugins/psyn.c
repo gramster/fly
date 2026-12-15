@@ -11,14 +11,14 @@
 _Static_assert(POLY_PARAMS == ENGINE_MAX_PARAMS + MODULE_EXTRA_COUNT, "plugin IDs");
 enum { BLOCK = 128, VOICES = 8, SLOT = 256 * 1024, PARAMS = ENGINE_MAX_PARAMS };
 /* Append only. These indexes are part of the project file format. */
-#define CATALOG(X) X(0, ACD) X(1, FAT) X(2, DIRT) X(3, VAP) X(4, WTFM) X(5, PERC) X(6, CHIP) X(7, SINE)
+#define CATALOG(X) X(0, ACD) X(1, FAT) X(2, DIRT) X(3, VAP) X(4, WTFM) X(5, PERC) X(6, CHIP) X(7, SINE) X(8, PHZ)
 #define PLUGIN_INDEX(i, name) PLUGIN_##name = i,
 enum { CATALOG(PLUGIN_INDEX) };
 #define NAME(i, name) [i] = #name,
 static const char *const names[] = { CATALOG(NAME) };
 #define COUNT (sizeof names / sizeof *names)
 _Static_assert(sizeof(PsynHeader) == 128, "psyn ABI");
-_Static_assert(ENGINE_ID_PLUGIN + COUNT <= ENGINE_ID_LIMIT, "engine mask");
+_Static_assert(ENGINE_ID_PLUGIN + COUNT + 1 <= ENGINE_ID_LIMIT, "engine mask");
 
 typedef struct {
     void *handle;
@@ -31,6 +31,7 @@ typedef struct {
     uint8_t *pool;
     size_t cursor;
     int count, channels;
+    bool tick_idle;
     volatile uint32_t cycles_per_frame;
     lane_t lanes[VOICES];
     PsynParamDesc desc[256];
@@ -60,9 +61,15 @@ static uint8_t low[3][SLOT] __attribute__((section(".session_bss"), aligned(32))
 static uint8_t high[3][SLOT] __attribute__((section(".project_bss"), aligned(32)));
 static synth_t *building;
 
+/* Keep the plugin array dense while skipping the saved MIDI OUT ID. */
+static unsigned plugin_index(unsigned id)
+{
+    return engine_is_plugin(id) ? id - ENGINE_ID_PLUGIN - (id > ENGINE_ID_MIDI) : COUNT;
+}
+
 const module_mod_map_t *engine_module_mod_map(unsigned type)
 {
-    return type - ENGINE_ID_PLUGIN < COUNT ? &synths[type - ENGINE_ID_PLUGIN].mod : NULL;
+    return plugin_index(type) < COUNT ? &synths[plugin_index(type)].mod : NULL;
 }
 
 /* Only PERC exceeds the lane budget after dropping switches and blanks.
@@ -236,8 +243,11 @@ static int load(synth_t *s, const PsynHeader *h, uint32_t bytes)
     __asm volatile("dsb sy\n isb sy" ::: "memory");
     PsynEntryFn entry = (PsynEntryFn)(((uintptr_t)base + h->entry_offset) | 1u);
     const PsynPluginApi *a = entry(&host);
+    bool tick = (h->flags & PSYN_FLAG_HAS_VOICE_TICK_IDLE) != 0;
+    size_t api_bytes = tick ? offsetof(PsynPluginApi, randomize_patch)
+                            : offsetof(PsynPluginApi, voice_tick_idle);
     if (!a || (uintptr_t)a < (uintptr_t)base ||
-        (uintptr_t)a - (uintptr_t)base + (uint64_t)offsetof(PsynPluginApi, voice_tick_idle) > s->cursor)
+        (uintptr_t)a - (uintptr_t)base + (uint64_t)api_bytes > s->cursor)
         return -1;
     for (uint32_t i = 0; i < h->init_array_count; i++) {
         uint32_t fn;
@@ -250,6 +260,7 @@ static int load(synth_t *s, const PsynHeader *h, uint32_t bytes)
         !a->voice_set_patch || !a->voice_on_midi_event || !a->voice_render_audio ||
         !a->voice_is_active) return -1;
     s->api = a;
+    s->tick_idle = tick && a->voice_tick_idle;
     s->channels = h->output_channels;
     s->params = 0;
     s->wave_id = h->type_id_wave;
@@ -278,8 +289,8 @@ static int load(synth_t *s, const PsynHeader *h, uint32_t bytes)
 
 void psyn_release(unsigned id)
 {
-    if (id - ENGINE_ID_PLUGIN >= COUNT) return;
-    synth_t *s = &synths[id - ENGINE_ID_PLUGIN];
+    if (plugin_index(id) >= COUNT) return;
+    synth_t *s = &synths[plugin_index(id)];
     engine_module_voice_limit[id] = 0;
     s->cycles_per_frame = 0;
     while (s->count) {
@@ -296,8 +307,8 @@ void psyn_release(unsigned id)
 
 int psyn_install(unsigned id, void *file, uint32_t bytes)
 {
-    if (id - ENGINE_ID_PLUGIN >= COUNT) return -1;
-    synth_t *s = &synths[id - ENGINE_ID_PLUGIN];
+    if (plugin_index(id) >= COUNT) return -1;
+    synth_t *s = &synths[plugin_index(id)];
     if (s->pool) return -1;
     for (unsigned i = 0; i < 6; ++i) {
         uint8_t *pool = i < 3 ? low[i] : high[i - 3];
@@ -351,11 +362,10 @@ static void on(void *state, const void *extra, const float *p, int key, float ve
     voice_t *v = state;
     if (!v->lane) return;
     v->key = key;
-    /* These five instruments accept MIDI velocity but their default
+    /* These instruments accept MIDI velocity but their default
      * patches have no amplitude response. Keep sending it for timbre.
      * PERC already scales its hits, as may third-party instruments. */
-    v->gain = v->s >= &synths[PLUGIN_ACD] && v->s <= &synths[PLUGIN_WTFM]
-              ? vel : 1.f;
+    v->gain = (v->s <= &synths[PLUGIN_WTFM] || v->s == &synths[PLUGIN_PHZ]) ? vel : 1.f;
     memcpy(v->patch, p, PARAMS * sizeof(float));
     v->extra = extra;
     v->extra_rev = module_revision(extra);
@@ -400,7 +410,7 @@ static void param(float *p, int id, float value)
 
 unsigned psyn_cycles_per_frame(unsigned id)
 {
-    return id - ENGINE_ID_PLUGIN < COUNT ? synths[id - ENGINE_ID_PLUGIN].cycles_per_frame : 0;
+    return plugin_index(id) < COUNT ? synths[plugin_index(id)].cycles_per_frame : 0;
 }
 
 static int render(void *state, float *restrict out, uint32_t n, const float *p, uint32_t)
@@ -437,7 +447,12 @@ static int render(void *state, float *restrict out, uint32_t n, const float *p, 
             memset(l->left, 0, sizeof l->left);
             memset(l->right, 0, sizeof l->right);
             uint32_t start = hal_cpu_cycles();
-            a->voice_render_audio(l->handle, &ctx, l->left, l->right, NULL, 0);
+            /* A held one-shot may have gone silent. Advance its LFOs while
+             * preserving the post-process tail and the next block's controls. */
+            if (!v->released && v->s->tick_idle && !a->voice_is_active(l->handle))
+                a->voice_tick_idle(l->handle, &ctx);
+            else
+                a->voice_render_audio(l->handle, &ctx, l->left, l->right, NULL, 0);
             if (a->voice_render_post_process)
                 a->voice_render_post_process(l->handle, &ctx, l->left, l->right);
             /* Smoothed cost of a single plugin voice including its post
@@ -476,8 +491,8 @@ static int render(void *state, float *restrict out, uint32_t n, const float *p, 
  * Preserve the rest in the existing project extension, even across eviction. */
 int psyn_import(unsigned id, const void *data, uint32_t size, float *params, void *extra)
 {
-    if (id - ENGINE_ID_PLUGIN >= COUNT) return -1;
-    synth_t *s = &synths[id - ENGINE_ID_PLUGIN];
+    if (plugin_index(id) >= COUNT) return -1;
+    synth_t *s = &synths[plugin_index(id)];
     poly_patch_t patch;
     if (!s->api || poly_patch_decode(&patch, data, size) ||
         (patch.type != s->wave_id && patch.type != s->tracker_id)) return -1;
@@ -501,8 +516,8 @@ int psyn_import(unsigned id, const void *data, uint32_t size, float *params, voi
 
 int psyn_control_count(unsigned id)
 {
-    if (id - ENGINE_ID_PLUGIN >= COUNT) return 0;
-    synth_t *s = &synths[id - ENGINE_ID_PLUGIN];
+    if (plugin_index(id) >= COUNT) return 0;
+    synth_t *s = &synths[plugin_index(id)];
     if (!s->api) return 0;
     return s->params < POLY_PARAMS ? s->params : POLY_PARAMS;
 }
@@ -510,7 +525,7 @@ int psyn_control_count(unsigned id)
 const engine_param_info_t *psyn_control(unsigned id, unsigned index)
 {
     if (index >= (unsigned)psyn_control_count(id)) return NULL;
-    synth_t *s = &synths[id - ENGINE_ID_PLUGIN];
+    synth_t *s = &synths[plugin_index(id)];
     return s->desc[index].display_name ? &s->info[index] : NULL;
 }
 
@@ -521,9 +536,18 @@ void psyn_register(void)
     static const uint16_t weights[COUNT] = {
         [PLUGIN_ACD] = 300, [PLUGIN_FAT] = 350, [PLUGIN_DIRT] = 400,
         [PLUGIN_VAP] = 380, [PLUGIN_WTFM] = 370, [PLUGIN_PERC] = 320,
-        [PLUGIN_CHIP] = 400, [PLUGIN_SINE] = 210
+        [PLUGIN_CHIP] = 400, [PLUGIN_SINE] = 210, [PLUGIN_PHZ] = 420
     };
+    static const engine_param_info_t route[] = {
+        {0, ENGINE_PARAM_DISCRETE, 1, 16, 1, "CHANNEL", ""},
+        {1, ENGINE_PARAM_DISCRETE, 1, 3, 3, "PORT", ""}
+    };
+    static const engine_vtable_t midi = {
+        .name = "MIDI OUT", .param_count = 2, .param_info = route, .set_param = param
+    };
+    unsigned id = ENGINE_ID_PLUGIN;
     for (unsigned i = 0; i < COUNT; i++) {
+        if (id == ENGINE_ID_MIDI && engine_register(id++, &midi)) return;
         synth_t *s = &synths[i];
         for (int j = 0; j < POLY_PARAMS; j++) {
             strcpy(s->labels[j], "-");
@@ -538,14 +562,6 @@ void psyn_register(void)
             .level = level, .set_param = param, .weight = weights[i],
             .render_voice = render, .free_state = release, .retune = pitch
         };
-        if (engine_register(ENGINE_ID_PLUGIN + i, &s->vt)) return;
+        if (engine_register(id++, &s->vt)) return;
     }
-    static const engine_param_info_t route[] = {
-        {0, ENGINE_PARAM_DISCRETE, 1, 16, 1, "CHANNEL", ""},
-        {1, ENGINE_PARAM_DISCRETE, 1, 3, 3, "PORT", ""}
-    };
-    static const engine_vtable_t midi = {
-        .name = "MIDI OUT", .param_count = 2, .param_info = route, .set_param = param
-    };
-    (void)engine_register(ENGINE_ID_MIDI, &midi);
 }

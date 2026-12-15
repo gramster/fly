@@ -58,6 +58,28 @@ callbacks, zero late counts, zero underruns and one guard cut. During
 the 1,588 callbacks spanning live edits there were no guard cuts. The
 maximum observed ISR took 1,240,800 of 1,747,301 emulated period cycles.
 
+## Tracker CE v1.1.0
+
+See the [sample streaming analysis and other port candidates](TRACKER_CE_1_1.md).
+
+The ACD, DIRT, FAT, PERC, VAP and WTFM binaries match Fly’s previous
+Tracker CE pin (`32c72d3`) byte for byte. The release’s overall CPU
+figures include changes to Tracker’s mixer and effects. Fly already
+stops rendering released voices when the plugin reports inactivity.
+A held voice that goes idle now runs the optional `voice_tick_idle`
+callback every 128 frames while post-processing continues on silent
+input. Legacy plugins without the callback retain full rendering.
+
+To check the factory plugins after building both packages, use a Python
+environment with Unicorn and pyelftools. The test reads the release
+checkout without building or editing it.
+
+```sh
+PSYN_DIR=../tracker-ce/synth/prebuilt \
+PATCH_DIR=../tracker-ce/sd-card/System/Synths/Patches \
+python3 tests/test_arm_modules.py
+```
+
 ## Plugin polyphony on Play RT
 
 Each cost is the additional ARM instructions per stereo frame per voice
@@ -77,6 +99,7 @@ in bytes after setup, within a fixed 262,144-byte slot.
 | PERC | 130,688 | 317 | — | — | 320 |
 | CHIP | 85,312 | 396 | 362 | 356 | 400 |
 | SINE | 6,864 | 205 | 169 | 163 | 210 |
+| PHZ | 180,752 | 412 | 376 | 370 | 420 |
 
 PERC declares one handle. The other tested builds each fit eight.
 Different patches, cache misses and SDRAM traffic can change physical
@@ -84,7 +107,7 @@ costs. On hardware, compare System Info CYC/FRAME while sustaining the
 same patch at each cap and watch CUT and REJ during the densest passage.
 The CPU guard uses measured callback timing independently of the table.
 
-The STEP test renders stereo audio from the six factory binaries. At
+The STEP test renders stereo audio from the seven factory binaries. At
 eight repeats it checks energy in the last 96 frames of each 224-frame
 tick. Each gap must have less than 1% of the energy of either adjacent
 attack. The final hit must still have a tail. This catches a continuous
@@ -93,9 +116,10 @@ tone even if the MIDI trace has exactly eight note-ons.
 ## Physical Play check
 
 Keep a backup of the prior PPF and engines. Merge the update into the
-card, preserving presets, projects and optional plugins. The existing
-i.MX startup still attempts 600 MHz under the conditions in IMX_RELEASE.md.
-This pass did not change the clock or voltage.
+card, preserving presets, projects and optional plugins. The [SD card clock switch](IMX_RELEASE.md#cpu-clock-on-imx-boards)
+worked on a physical Gen 2 Play. For a sustained-load comparison, run
+the same project first without `/Moth/720MHZ.ON` and then with it. Record
+CPU and CFG in SYSTEM for each run. The switch keeps the same voltage target.
 
 1. Play a dense project with samples, FM, WT and a plugin. Note initial
    late, underrun and guard counters where available.

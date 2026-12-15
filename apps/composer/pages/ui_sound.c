@@ -849,7 +849,7 @@ void ui_sound_board_build(const ui_ctx_t *c)
         return;
     }
 #ifdef MOTH_MODULES
-    if (type >= ENGINE_ID_PLUGIN && type < ENGINE_ID_MIDI) {
+    if (engine_is_plugin(type)) {
         ui_sound_bd.controls = controls;
         bank_open(&ui_sound_bd, SEC_PRESETS);
         bank_open(&ui_sound_bd, SEC_SOURCE);
@@ -1249,7 +1249,7 @@ static void capture_env_ext(const ui_ctx_t *c, uint8_t *dst)
         (void)fm_env_export(c->track, dst, PROJ_ENV_BYTES);
     else if (tr->engine == ui_sound_wt_id())
         (void)wt_env_export(c->track, dst, PROJ_ENV_BYTES);
-    else if (tr->engine >= ENGINE_ID_PLUGIN && tr->engine < ENGINE_ID_MIDI)
+    else if (engine_is_plugin(tr->engine))
         memcpy(dst, tr->env_ext, PROJ_ENV_BYTES);
 }
 
@@ -1262,7 +1262,7 @@ static void apply_env_ext(ui_ctx_t *c, const uint8_t *src)
 
     if (!tr || !src) return;
 #ifdef MOTH_MODULES
-    if (tr->engine >= ENGINE_ID_PLUGIN && tr->engine < ENGINE_ID_MIDI) {
+    if (engine_is_plugin(tr->engine)) {
         memcpy(tr->env_ext, src, PROJ_ENV_BYTES);
         app_patch_extra(c->track, tr->engine, src);
         return;

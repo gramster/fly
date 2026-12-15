@@ -42,7 +42,7 @@ static inline void module_extra_changed(uint8_t *state)
 }
 static inline void module_mod_reset(engine_track_t *tr)
 {
-    if (tr->type >= ENGINE_ID_PLUGIN && tr->type < ENGINE_ID_MIDI &&
+    if (engine_is_plugin(tr->type) &&
         tr->track_state[MODULE_OFFSET_ACTIVE]) {
         __builtin_memset(tr->track_state + MODULE_BASE_BYTES, 0,
                          MODULE_EXTRA_COUNT * sizeof(float));

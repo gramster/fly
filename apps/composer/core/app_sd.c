@@ -346,7 +346,7 @@ static void sd_export_env_tables(void)
 
 #ifdef MOTH_MODULES
         tr->pad = ui_sound_engine_chosen(t) ? 0 : EMPTY_TRACK;
-        if (tr->engine >= ENGINE_ID_PLUGIN && tr->engine < ENGINE_ID_MIDI) continue;
+        if (engine_is_plugin(tr->engine)) continue;
 #endif
         memset(tr->env_ext, 0, PROJ_ENV_BYTES);
         if (tr->engine == (uint8_t)engine_type_find("fm"))

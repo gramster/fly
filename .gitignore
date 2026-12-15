@@ -11,6 +11,7 @@ config.mk
 
 # Markdown notes (tracked docs like README.md, THIRD_PARTY.md, docs/MANUAL.md remain tracked)
 *.md
+!docs/TRACKER_CE_1_1.md
 
 # Build outputs, binaries, and local scratch
 tools/ps2fix/ps2fix

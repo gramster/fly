@@ -14,7 +14,7 @@ cp -R "$app/lp_m7_plus/Moth" "$out/PlayPlus/"
 for board in Play PlayPlus; do
     python3 tools/split_presets.py --factory presets/banks "$out/$board"
     test "$(find "$out/$board/Moth/Presets" -name '*.MPR' | wc -l)" -eq 192
-    for synth in WT FM DRUMS ACD FAT DIRT VAP WTFM PERC CHIP SINE; do
+    for synth in WT FM DRUMS ACD FAT DIRT VAP WTFM PERC CHIP SINE PHZ; do
         mkdir -p "$out/$board/Moth/Presets/$synth/User"
     done
 done

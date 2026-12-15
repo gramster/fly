@@ -32,8 +32,10 @@ Linux. REVISION records the source revisions and compiler.
    matching directory with each PPF when archiving or rolling back firmware.
 3. Optional synths go in `/Moth/Synths/`. Use `ACD.psyn` on either card
    format. The other recognized names are FAT,
-   DIRT, VAP, WTFM, PERC, CHIP and SINE. Supply your own compatible v1 M7
-   files. The kit includes no Polyend factory plugins.
+   DIRT, VAP, WTFM, PERC, CHIP, SINE and PHZ. Supply your own compatible v1 M7
+   files up to 144 KiB. Six different plugins can be resident at once.
+   The kit includes no Polyend factory plugins. OXIDE needs a sample-slot
+   host and is unsupported.
 4. Select an engine on SOUND. Missing files leave that engine silent.
    After replacing a file, reboot or deselect it on all tracks before
    selecting it again. Back up projects before using an older build that
@@ -63,7 +65,7 @@ Press the main encoder to clear the selection. An empty pad takes the
 displayed values. See [manual section 7.4](https://github.com/gramster/fly/blob/main/docs/MANUAL.md#74-editing-one-or-more-steps-step-lock)
 for relative edits, choice controls and hands-free locking.
 
-On ACD, FAT, DIRT, VAP and WTFM, STEP velocity scales the individual
+On ACD, FAT, DIRT, VAP, WTFM and PHZ, STEP velocity scales the individual
 voice output as well as passing through to the plugin. PERC applies its
 own velocity response. Repeated hits share the instrument's voice pool
 across tracks. At capacity Fly fades a released voice first, then the
@@ -99,8 +101,8 @@ in the same browser. Saves always go under `/Moth/` and leave stock files intact
 Select VAP on SOUND, turn the encoder on PRESETS, then push to load.
 INIT starts from plugin defaults. Use the page buttons to step through
 PARAMS 1, PARAMS 2 and so on. The first page reserves a knob for VOICES.
-Fly exposes all 84 PERC parameters over seven pages, all 63 WTFM and
-60 VAP parameters over five each. Available pages follow plugin metadata.
+Fly exposes all 84 PERC parameters over seven pages, all 63 WTFM,
+60 VAP parameters and 62 PHZ parameters over five pages each. Available pages follow plugin metadata.
 
 The browser lists up to 512 imported files per synth in path order,
 including up to four nested directories. Paths must fit in 159 UTF-8
@@ -156,7 +158,7 @@ are editable on SOUND and stored at signed 16-bit precision in the
 project extension. These extra controls have no automation or step locks.
 MOD offers up to 37 direct synth targets independently of SOUND page
 order and automation. ACD (24), FAT (20), DIRT (26), VAP (35), WTFM (34),
-CHIP (22) and SINE (4) expose all named continuous controls. PERC has 37
+CHIP (22), SINE (4) and PHZ (35) expose all named continuous controls. PERC has 37
 curated targets covering all six drum voices, their levels, waveshaping
 and three EQ bands. The list is built into the adapter in psyn.c.
 Saved pins keep their existing IDs for controls 0–36. Higher controls
@@ -199,7 +201,7 @@ python3 tests/test_fly_bundle.py
 To exercise the linked M7 engines without hardware, install
 `unicorn==2.1.4` and `pyelftools==0.32` in a Python environment and run
 `python3 tests/test_arm_modules.py`. Optionally set `PSYN_DIR` to a local
-directory containing the six factory files and `PSYN_SDK_DIR` to the
+directory containing the seven v1.1.0 factory files and `PSYN_SDK_DIR` to the
 directory containing CHIP.psyn and SINE.psyn for the extended checks.
 With `PSYN_DIR` set, the test edits STEP while stopped and during playback,
 checks rendered energy at two velocities and counts ratchets at each
@@ -208,7 +210,7 @@ quiet gaps and a final release. The mono lane tests in test_lane_audio
 exercise same-block retriggers and stale note-offs without plugin files. Run `make build/test_shared_voices` and
 `./build/test_shared_voices` to test cross-track slot reuse without plugins.
 With those files available, set `PATCH_ZIP` to a local ZIP with
-`ACD/*.patch`, `FAT/*.patch`, `VAP/*.patch` and `WTFM/*.patch` to
+`ACD/*.patch`, `FAT/*.patch`, `PHZ/*.patch`, `VAP/*.patch` and `WTFM/*.patch` to
 exercise preset import. No plugin or Polyend patch is bundled.
 Set `MOTH_COUNT_INSTRUCTIONS=1` to count ARM instructions in the
 render and mixer for 512 steady frames with 1, 4 and 8 voices where supported, preset navigation,
@@ -257,6 +259,39 @@ archive. Firmware files stay out of Git.
 
 ## CPU clock on i.MX boards
 
+**Optional 720 MHz overclock** on Play RT and Play+ only. This exceeds
+[NXP’s RT1050 ratings](https://www.nxp.com/products/i.MX-RT1050).
+The SD card switch successfully started Fly at 720 MHz on a physical
+Gen 2 Play (i.MX RT). On Play+, the Fly switch has been tested in
+emulation. Sustained playback at 720 MHz still needs testing on both
+models. Instability can cause data loss.
+
+Fly checks for `/Moth/720MHZ.ON` once at startup, after mounting the card
+and before loading the project or starting audio. An empty file enables
+the 720 MHz attempt on every boot with that card. **If unstable, power off
+and remove the file on a computer.** Booting without the card also skips
+the attempt. Rebooting with the file still present will try again.
+
+To toggle the file on the device, save the project and stop playback.
+Select **SYSTEM → FW UPD** with A/B. Hold Shift and push the encoder,
+then release Shift. FILL cancels. Push again to change the file and
+reboot. Resuming AUTOSAVE.LIV counts as unsaved until you press SAVE
+and see SAVED. Use Shift + SAVE → SAVE AS to preserve a previous version.
+A normal push on FW UPD opens the firmware picker.
+
+Check SYSTEM for **OC 720**, **CPU 720 MHz** and **CFG 720**.
+OFF means no marker. NO SD or SD ERROR means the card or marker could
+not be checked. BASE, TIMER and TREE indicate that the initial clock,
+32 kHz reference or clock tree failed a prerequisite. ALT, PLL, DIV,
+MUX and SWITCH identify a failed transition. CAL means the timing
+measurement did not confirm the rate. Record CPU, RAW and CFG if a
+check fails, then remove the file.
+
+Fly keeps its existing voltage target, switches the ARM PLL and divider
+from internal RAM and recalibrates DWT and SysTick before audio starts.
+IPG remains at CPU/4 (180 MHz at 720). The 528 MHz PLL is the fallback
+on lock failure. PLL lock alone cannot establish stability under load.
+
 **Clock risk.** On a processor marked MIMXRT1051CVL5B, 600 MHz exceeds the 528 MHz rating. This can cause instability, data loss or reduced lifetime. The fallback handles PLL lock failure only. Skip this build if you need rated operation.
 
 Play RT and Play+ attempt 600 MHz when the inherited 528 MHz clock,
@@ -268,11 +303,11 @@ The K66 startup is unchanged.
 
 After a successful switch, timer calibration prefers the 32 kHz reference.
 The automatic reference selection previously caused a calibration failure
-on Play+ at startup. In System Info, look for `CPU 600 MHz`, `CFG 600` and
+on Play+ at startup. With the marker absent, look in SYSTEM for `CPU 600 MHz`, `CFG 600` and
 `32K`. CPU shows the rate used for timing and CFG shows the clock tree
 setting. RAW is the independent timer estimate and can read lower.
 A Play+ diagnostic build booted and played audio at this setting.
-The original i.MX Play still needs a hardware check at 600 MHz.
+The Gen 2 Play reported 600 MHz before the SD card switch was enabled.
 
 ## Hardware checks
 

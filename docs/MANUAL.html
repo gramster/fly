@@ -396,7 +396,7 @@ K11  K12  K13  K14  K15
 </tr>
 </tbody>
 </table>
-<p>Optional ACD, FAT, DIRT, VAP, WTFM, PERC, CHIP and SINE synths appear in the engine list. They require the corresponding plugin files. For an external instrument choose <strong>MIDI OUT</strong>, then set its channel and USB, DIN or BOTH on its routing page. This uses no internal voices.</p>
+<p>Optional ACD, FAT, DIRT, VAP, WTFM, PERC, CHIP, SINE and PHZ synths appear in the engine list. They require the corresponding plugin files. For an external instrument choose <strong>MIDI OUT</strong>, then set its channel and USB, DIN or BOTH on its routing page. This uses no internal voices.</p>
 <h3 id="63-changing-a-tracks-engine">6.3 Changing a track's engine</h3>
 <ol>
 <li>Select the track and tap <strong>SOUND</strong>.</li>
@@ -2079,9 +2079,11 @@ ALGO 5   ALGO 6   ALGO 7   OCT RANGE PLAYHEAD
 <td>K4 <strong>RESET</strong></td>
 <td><strong>factory reset</strong>. Push once to arm (the tile reads <code>CONFIRM?</code>), push again to run.</td>
 </tr>
+<tr><td>K5 <strong>FW UPD</strong></td><td>Push for firmware updates. Shift + push opens the persistent 720 MHz switch on i.MX boards.</td></tr>
 </tbody>
 </table>
-<p>Below the four dials, the page shows read-only information as text:</p>
+<p><strong>Overclock risk.</strong> Stop playback and save first. Release Shift and push to reboot or press FILL to cancel. Check SYSTEM for OC 720 and CFG 720 after startup. The overclock can cause crashes, data loss or hardware damage. Fly attempts 720 MHz at every startup while /Moth/720MHZ.ON is present. Power off and remove the file on a computer to restore the default. Read the <a href="IMX_RELEASE.md#cpu-clock-on-imx-boards">clock notes</a> before use.</p>
+<p>Below the five dials, the page shows read-only information as text:</p>
 <table>
 <thead>
 <tr>

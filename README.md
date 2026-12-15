@@ -18,14 +18,12 @@ for Polyend's synth engines.
 
 ## Before installing
 
-Fly 0.1.0 is experimental.
-The firmware attempts 600 MHz, which exceeds the rating of 528 MHz parts 
-(but is below the 720MHz used by Polyend on the Play+).
-Read the [clock notes](docs/IMX_RELEASE.md#cpu-clock-on-imx-boards) and
-back up your entire card before deciding whether to test it. Use at 
-your own risk; the author(s)
-accept no responsibility for hardware failures or other losses incurred
-through the use of this software.
+Fly 0.1.0 is experimental. The default 600 MHz attempt exceeds the rating
+of 528 MHz parts. The [optional 720 MHz overclock](#optional-720-mhz-overclock)
+exceeds both 528 and 600 MHz ratings. Read the [clock notes](docs/IMX_RELEASE.md#cpu-clock-on-imx-boards)
+and back up your entire card before installing. Use Fly at your own risk.
+The authors accept no responsibility for hardware failures or other losses
+incurred through the use of this software.
 
 ## Quick install
 
@@ -60,10 +58,22 @@ Safely eject the card, insert it with the instrument off and use stable USB powe
 
 After reboot, check for **FLY** on the splash screen. If FM or WT is silent, check that `/Moth/Engines/` is directly at the card root and matches the installed update.
 
+### Optional 720 MHz overclock
+
+Fly’s SD card switch has been tested successfully on a **Gen 2 Play (i.MX RT)**.
+Fly also supports the switch on Play+, where it has been tested in emulation.
+Stability under sustained load can vary between units.
+
+- **On a computer**, create an empty file named `/Moth/720MHZ.ON` on the card. Check that the filename has no extra `.txt` extension.
+- **On the device**, stop playback, press **SAVE** and wait for **SAVED**. In **SYSTEM**, use A/B to highlight **FW UPD**. Hold Shift and push the encoder, then release Shift. Push again to toggle the file and reboot, or press **FILL** to cancel.
+- **After startup**, check SYSTEM for **OC 720**, **CPU 720 MHz** and **CFG 720**. Fly attempts 720 MHz every time it boots with that file present.
+
+**If the device is unstable or won’t boot**, power it off and delete `/Moth/720MHZ.ON` on a computer. The next boot uses the default clock settings. No reflash is needed.
+
 ### Add Polyend synths (optional)
 
-1. Open [Polyend’s Tracker CE factory plugins](https://github.com/polyend/tracker-ce/tree/32c72d39038cba347b3a7f8458779e7ae0a70c4e/synth/prebuilt) and review the included license. Click **Download raw file** for each synth you want — ACD, DIRT, FAT, PERC, VAP or WTFM. These files run native code, so use trusted sources only.
-2. Create `/Moth/Synths/` and copy the unmodified files directly into it, for example `/Moth/Synths/VAP.psyn`. Keep existing Play+ patches in `/Patches/VAP/` or the corresponding synth folder. Patches are optional.
+1. Open [Polyend’s Tracker CE factory plugins](https://github.com/polyend/tracker-ce/tree/v1.1.0/synth/prebuilt) and review the included license. Click **Download raw file** for each synth you want — ACD, DIRT, FAT, PERC, PHZ, VAP or WTFM. These files run native code, so use trusted sources only.
+2. Create `/Moth/Synths/` and copy the unmodified files directly into it, for example `/Moth/Synths/VAP.psyn`. Keep existing Play+ patches in `/Patches/VAP/` or the corresponding synth folder. For PHZ, copy the optional [Tracker CE phase distortion patches](https://github.com/polyend/tracker-ce/tree/v1.1.0/sd-card/System/Synths/Patches/PHZ) into `/Patches/PHZ/`.
 3. Reboot, stop playback and tap **SOUND**. Press **Shift + PREV** for the engine list, choose **VAP** or another installed synth and push the encoder. Choose **INIT** or a patch, push again and play the lower six pad rows.
 
 See the [installation guide](docs/IMX_RELEASE.md) for verification, preset migration and plugin limits.

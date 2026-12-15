@@ -13,7 +13,7 @@
 #include "model/project.h"
 
 #ifdef MOTH_MODULES
-#define PRESET_LIB_ENGINES ENGINE_ID_MIDI
+#define PRESET_LIB_ENGINES ENGINE_ID_LIMIT
 #define PRESET_LIB_FACTORY 512
 #else
 #define PRESET_LIB_ENGINES    3

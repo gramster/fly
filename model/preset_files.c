@@ -42,7 +42,7 @@ static int same(const char *a, const char *b)
 int preset_lib_bank_for_engine(int id)
 {
     if ((unsigned)id <= ENGINE_ID_DRUMS2 ||
-        (id >= ENGINE_ID_PLUGIN && id < ENGINE_ID_MIDI && id < engine_type_count()))
+        (engine_is_plugin(id) && id < engine_type_count()))
         return id;
     return -1;
 }

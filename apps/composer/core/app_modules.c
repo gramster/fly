@@ -9,7 +9,9 @@ extern unsigned char __fm_begin[], __fm_end[], __wt_begin[], __wt_end[];
 extern unsigned char __wt_data_start[], __bank_end[];
 extern const uint32_t __module_crc[];
 
-static uint32_t image[128 * 1024 / 4 + 1] __attribute__((section(".session_bss"), aligned(32)));
+/* PHZ is 146216 bytes. Leave one extra word to detect truncated reads. */
+enum { IMAGE_BYTES = 144 * 1024 };
+static uint32_t image[IMAGE_BYTES / 4 + 1] __attribute__((section(".session_bss"), aligned(32)));
 static uint32_t resident, failed, queued, full;
 #define BUILTINS ((1u << ENGINE_ID_MIDI) | (1u << ENGINE_ID_DRUMS2) | (1u << ENGINE_ID_SAMPLE))
 
@@ -17,7 +19,7 @@ _Static_assert(PROJ_ENV_BYTES == 64 * sizeof(int16_t), "plugin extension size");
 
 void app_patch_extra(int t, int id, const void *extra)
 {
-    if (id < ENGINE_ID_PLUGIN || id >= ENGINE_ID_MIDI || (unsigned)t >= ENGINE_MAX_TRACKS) return;
+    if (!engine_is_plugin(id) || (unsigned)t >= ENGINE_MAX_TRACKS) return;
     uint32_t irq;
     __asm volatile("mrs %0, primask\n cpsid i" : "=r"(irq) :: "memory");
     if (g_engine.tracks[t].type == id) {
@@ -42,7 +44,7 @@ static int install(unsigned id)
             ui_snprintf(path, sizeof path, "Moth/Synths/%s.PSY", engine_type_name(id));
             if (fat32_read_file(&g_fs, path, image, sizeof image, &got)) return -1;
         }
-        if (got > 128 * 1024) return -1;
+        if (got > IMAGE_BYTES) return -1;
         return psyn_install(id, image, got);
     }
     ui_snprintf(path, sizeof path, "Moth/Engines/%s.%s", wt ? "WT" : "FM",

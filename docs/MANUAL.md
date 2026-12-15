@@ -261,7 +261,7 @@ On the SOUND engine carousel, hold Shift and turn the encoder to choose a track 
 | **DRUMS** | one synthesized drum per track, 8 models (kick, snare, clap, closed hat, open hat, tom, rim, FM perc) | a drum kit, one drum per track |
 | **SAMPLE** | up to 64 WAV files from the SD card, with slicing and looping | loops, one-shots, vocals |
 
-Optional ACD, FAT, DIRT, VAP, WTFM, PERC, CHIP and SINE synths appear in the engine list. They require the corresponding plugin files. For an external instrument choose **MIDI OUT**, then set its channel and USB, DIN or BOTH on its routing page. This uses no internal voices.
+Optional ACD, FAT, DIRT, VAP, WTFM, PERC, CHIP, SINE and PHZ synths appear in the engine list. They require the corresponding plugin files. For an external instrument choose **MIDI OUT**, then set its channel and USB, DIN or BOTH on its routing page. This uses no internal voices.
 
 ### 6.3 Changing a track's engine
 
@@ -1259,8 +1259,11 @@ See [section 18.3](#183-the-rec-set-page).
 | K2 **SCALE** | the project's one scale (chromatic is the default). Each track's SCALE knob only chooses to LOCK to it or play CHROM. |
 | K3 **AUTOSAVE** | Keeps the live background snapshot current after changes. To keep OFF after restarting, turn it off and press SAVE for this project. |
 | K4 **RESET** | **factory reset**. Push once to arm (the tile reads `CONFIRM?`), push again to run. |
+| K5 **FW UPD** | Push for firmware updates. Shift + push opens the persistent 720 MHz switch on i.MX boards. |
 
-Below the four dials, the page shows read-only information as text:
+**Overclock risk.** Stop playback and save first. Release Shift and push to reboot or press FILL to cancel. Check SYSTEM for OC 720 and CFG 720 after startup. The overclock can cause crashes, data loss or hardware damage. Fly attempts 720 MHz at every startup while /Moth/720MHZ.ON is present. Power off and remove the file on a computer to restore the default. Read the [clock notes](IMX_RELEASE.md#cpu-clock-on-imx-boards) before use.
+
+Below the five dials, the page shows read-only information as text:
 
 | Line | Information |
 |---|---|

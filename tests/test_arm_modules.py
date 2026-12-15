@@ -13,6 +13,10 @@ from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
                                UC_ARM_REG_S0, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M7)
 
 
+def plugin_ids():
+    return [*range(5, 13 if 'PSYN_SDK_DIR' in os.environ else 11), 14]
+
+
 def word(n):
     return struct.pack('<I', n)
 
@@ -28,7 +32,7 @@ def run(folder, step_case=None):
     with (folder / 'composer.elf').open('rb') as f:
         elf = ELFFile(f)
         syms = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
-        synth_stride = elf.get_section_by_name('.symtab').get_symbol_by_name('synths')[0]['st_size'] // 8
+        synth_stride = elf.get_section_by_name('.symtab').get_symbol_by_name('synths')[0]['st_size'] // 9
         for sec in elf.iter_sections():
             if sec['sh_flags'] & 2 and sec['sh_type'] != 'SHT_NOBITS':
                 arm.mem_write(sec['sh_addr'], sec.data())
@@ -129,6 +133,12 @@ def run(folder, step_case=None):
             return instructions
         print(folder.name, name, instructions, 'ARM instructions', flush=True)
 
+    def read_word(at):
+        return int.from_bytes(arm.mem_read(at, 4), 'little')
+
+    def synth_address(idx):
+        return syms['synths'] + (idx - 5 - (idx > 13)) * synth_stride
+
     if step_case:
         # Real encoder dispatch -> session clip -> STEP -> lookahead FIFO ->
         # audio drain -> plugin MIDI callback and rendered stereo samples.
@@ -179,12 +189,9 @@ def run(folder, step_case=None):
         def turn(knob, delta):
             assert call('u1_knob_mode_turn', knob, delta & 0xffffffff, 0) == 1
 
-        def read_word(at):
-            return int.from_bytes(arm.mem_read(at, 4), 'little')
-
         # First member of synth_t is the v1 API. Its sixth entry is
         # voice_on_midi_event. Count hits inside the actual loaded module.
-        api = read_word(syms['synths'] + (idx - 5) * synth_stride)
+        api = read_word(synth_address(idx))
         midi = read_word(api + 5 * 4) & ~1
         hits = []
 
@@ -272,7 +279,7 @@ def run(folder, step_case=None):
             n = call('psyn_control_count', idx)
             assert set(cells) == meta and max(meta) < n
             count = call('mod_dest_count', idx) - 10  # mix and effects
-            assert count == (24, 20, 26, 35, 34, 37, 22, 4)[idx-5], (idx, count)
+            assert count == (24, 20, 26, 35, 34, 37, 22, 4, None, 35)[idx-5], (idx, count)
             ids = set()
             for lane in range(count):
                 dest = call('mod_dest_id', idx, lane)
@@ -391,7 +398,7 @@ def run(folder, step_case=None):
     assert call('psyn_install', 5, left, 8) == 0xffffffff
     if 'PSYN_DIR' in os.environ:
         chosen.remove(1)
-        for idx in range(5, 13 if 'PSYN_SDK_DIR' in os.environ else 11):
+        for idx in plugin_ids():
             call('engine_set_type', engine, 0, idx)
             assert service() & (1 << idx), reads
             render()
@@ -403,6 +410,26 @@ def run(folder, step_case=None):
             print(folder.name, reads[-1], peak, flush=True)
             assert peak > 0
             measure(Path(reads[-1]).stem + ' 512 frames')
+            if idx == 14:
+                # Simulate a held voice falling idle for four plugin blocks.
+                # Observe the real API callbacks and then let it wake again.
+                api = read_word(synth_address(idx))
+                audio, active, tick = [read_word(api + 4*i) & ~1 for i in (7, 10, 17)]
+                calls = []
+                def observe_idle(cpu, addr, size, user):
+                    if addr == active:
+                        cpu.reg_write(UC_ARM_REG_R0, 0)
+                        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+                    else:
+                        calls.append(addr)
+                hooks = [arm.hook_add(UC_HOOK_CODE, observe_idle, begin=a, end=a)
+                         for a in (audio, active, tick)]
+                render()
+                assert calls == [tick] * 4, calls
+                for h in hooks:
+                    arm.hook_del(h)
+                assert render() > 0
+                print('PHZ slot bytes', read_word(synth_address(idx) + 8))
             if idx == 10 and os.environ.get("MOTH_COUNT_INSTRUCTIONS"):
                 measure('resident service', service)
                 call('ui_mod_enter', ctx)
@@ -473,7 +500,7 @@ def run(folder, step_case=None):
                 render()
                 assert seen[0] > seen[-1], (idx, seen)
                 arm.hook_del(hook)
-        # Keep all six factory engines live at once. Return to ACD on a
+        # Keep the original six factory engines live at once. Return to ACD on a
         # second track and verify its image is shared and reusable.
         call('engine_set_type', engine, 0, 10)
         render()
@@ -541,6 +568,57 @@ def run(folder, step_case=None):
         measure("rescan track 16", lambda: call("step_play_scan_track", sp, project, 15))
         arm.mem_write(0x2003ffc0, word(1))
         measure("steady lane block", lambda: call("step_play_run", sp, la, project, 1))
+    # Exercise SYSTEM on the board binary, mocking save status, the SD marker and reset.
+    restarts, messages = [], []
+    def clock_hook(cpu, addr, size, user):
+        if addr == syms['clock_trial_restart'] & ~1:
+            restarts.append(addr)
+        elif addr == syms['ui_snprintf'] & ~1:
+            messages.append(cpu.reg_read(UC_ARM_REG_R0))
+            return
+        elif addr == syms['save_active'] & ~1:
+            cpu.reg_write(UC_ARM_REG_R0, saving)
+        else:
+            if addr == syms['clock_trial_enabled'] & ~1:
+                cpu.reg_write(UC_ARM_REG_R0, marker & 0xffffffff)
+            else:
+                assert cpu.reg_read(UC_ARM_REG_R0) == 1 - marker
+                cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    for symbol in ('clock_trial_restart', 'clock_trial_enabled', 'clock_trial_set', 'save_active', 'ui_snprintf'):
+        addr = syms[symbol] & ~1
+        arm.hook_add(UC_HOOK_CODE, clock_hook, begin=addr, end=addr)
+
+    def push(btn=2):
+        call('ui_system_button', ctx, btn, 1)
+        call('ui_system_button', ctx, btn, 0)
+
+    for playing, dirty, saving, marker, expected in [
+        (0, 0, 0, 0, 'cancel'),
+        (1, 0, 0, 0, 'STOP PLAYBACK'),
+        (0, 1, 1, 0, 'SAVE IN PROGRESS'),
+        (0, 1, 0, 0, 'SAVE PROJECT FIRST'),
+        (0, 0, 0, 0, 'restart'),
+        (0, 0, 0, 1, 'restart'),
+    ]:
+        restarts.clear()
+        arm.mem_write(syms['g_playing'], word(playing))
+        arm.mem_write(syms['g_proj_dirty'], bytes([dirty]))
+        call('ui_system_enter', ctx)
+        for _ in range(4):
+            push(1)  # B down to FW UPD
+        arm.mem_write(ctx + 24, word(1))  # Shift
+        push()
+        push()  # holding Shift cannot confirm
+        assert not restarts
+        arm.mem_write(ctx + 24, word(0))
+        messages.clear()
+        push(4 if expected == 'cancel' else 2)
+        assert len(restarts) == int(expected == 'restart')
+        if expected not in ('cancel', 'restart'):
+            actual = bytes(arm.mem_read(messages[-1], 48)).split(b'\0')[0].decode()
+            assert actual == expected, (actual, expected)
     print(folder.name, 'passed', len(reads), 'reads', 'PCM', pcm.hexdigest())
 
 
@@ -549,9 +627,9 @@ if __name__ == '__main__':
         run(Path('apps/composer/build/lp_m7_' + board))
         if 'PSYN_DIR' in os.environ:
             folder = Path('apps/composer/build/lp_m7_' + board)
-            for idx in range(5, 13 if 'PSYN_SDK_DIR' in os.environ else 11):
+            for idx in plugin_ids():
                 run(folder, (idx, None))
-            for idx in range(5, 11):
+            for idx in [*range(5, 11), 14]:
                 quiet = run(folder, (idx, 12))
                 loud = run(folder, (idx, 127))
                 assert 0 < quiet < loud / 4, (board, idx, quiet, loud)

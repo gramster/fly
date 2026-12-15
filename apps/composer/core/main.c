@@ -14,6 +14,7 @@
 #include "app_modules.h"
 #ifdef MOTH_MODULES
 #include "apps/composer/plugins/psyn.h"
+#include "clock_trial.h"
 #endif
 #include "usb_syslog.h"
 #include "mod_view.h"
@@ -1583,6 +1584,13 @@ int main(void)
     boot_screen("sd");
     rc = mount_sd();
     if (rc == 0) {
+#ifdef MOTH_MODULES
+        clock_trial_boot();
+        g_core_cycles_per_us = hal_cpu_cycles_per_us();
+        g_audio_period_cycles = (uint32_t)(128000000ull * g_core_cycles_per_us / 44100ull);
+        if (g_core_cycles_per_us > 600u)
+            *adc1_cfg |= 3u << 5; /* IPG/2 then /8 at 720 MHz */
+#endif
         sample_lib_set_fs(&g_sample_fs);
         (void)sample_lib_scan();
         rack_bind_engine(&g_engine);

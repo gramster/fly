@@ -288,6 +288,11 @@ enum {
 #define ENGINE_ID_PLUGIN 5
 #define ENGINE_ID_MIDI 13
 #define ENGINE_ID_LIMIT 32
+/* MIDI is a saved ID between SINE and PHZ. */
+static inline int engine_is_plugin(unsigned id)
+{
+    return id >= ENGINE_ID_PLUGIN && id < ENGINE_ID_LIMIT && id != ENGINE_ID_MIDI;
+}
 int engine_register(int id, const engine_vtable_t *vt);
 int engine_type_count(void);
 const engine_vtable_t *engine_type(int index);

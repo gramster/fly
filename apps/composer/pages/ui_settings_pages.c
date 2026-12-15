@@ -14,6 +14,10 @@
 #include "seq/harmony/scales.h"
 #if defined(LIBPLAY_BOARD_RT) || defined(LIBPLAY_BOARD_PLUS)
 #include "hal_cpu.h"
+#include "clock_trial.h"
+extern int g_playing;
+extern uint8_t g_proj_dirty;
+extern int save_active(void);
 #include "hal_knobs15.h"
 #include "mapping.h"
 extern composer_knob_wake_stats_t g_u1_wake_stats;
@@ -131,6 +135,7 @@ enum {
     FW_UI_OFF = 0,
     FW_UI_PICK,
     FW_UI_CONFIRM,
+    FW_UI_CLOCK,
     FW_UI_MSG
 };
 
@@ -144,6 +149,7 @@ typedef struct {
     uint8_t reset_page;
     int16_t choice_pending;
     uint8_t fw_state;
+    uint8_t clock_enable;
     uint8_t fw_count;
     int16_t fw_sel;
     const char *fw_dir;
@@ -514,7 +520,7 @@ static void system_info_draw(ui_ctx_t *c)
     /* Keep panel ADC diagnostics when no synth is selected. */
     int tr = ui_mode_clamp(c->track, 0, MIDI_IO_TRACKS - 1);
     const engine_track_t *track = &g_engine.tracks[tr];
-    if (track->type >= ENGINE_ID_PLUGIN && track->type < ENGINE_ID_MIDI) {
+    if (engine_is_plugin(track->type)) {
         ui_snprintf(cpu, sizeof cpu, "T%02d %u/%u  POOL %u  %u CYC/FRAME",
                     tr + 1, (unsigned)track->active, (unsigned)track->polyphony,
                     (unsigned)engine_module_voice_limit[track->type],
@@ -766,6 +772,27 @@ static void page_button(ui_ctx_t *c, int page, int btn, bool down)
     if (!c || !down) return;
     page = page_clamp(page);
     if (page == SET_PAGE_SYSTEM && s.fw_state != FW_UI_OFF) {
+#ifdef MOTH_MODULES
+        if (s.fw_state == FW_UI_CLOCK) {
+            if (btn == UI_BTN_FILL) s.fw_state = FW_UI_OFF;
+            if (btn == UI_BTN_ENC && !c->shift) {
+                if (g_playing)
+                    ui_snprintf(s.fw_msg, sizeof s.fw_msg, "STOP PLAYBACK");
+                else if (save_active())
+                    ui_snprintf(s.fw_msg, sizeof s.fw_msg, "SAVE IN PROGRESS");
+                else if (g_proj_dirty)
+                    ui_snprintf(s.fw_msg, sizeof s.fw_msg, "SAVE PROJECT FIRST");
+                else if (clock_trial_set(s.clock_enable))
+                    ui_snprintf(s.fw_msg, sizeof s.fw_msg, "CHECK SD CARD");
+                else {
+                    clock_trial_restart();
+                    return;
+                }
+                s.fw_state = FW_UI_MSG;
+            }
+            return;
+        }
+#endif
         if (s.fw_state == FW_UI_MSG) {
             if (btn == UI_BTN_ENC || btn == UI_BTN_FILL) s.fw_state = FW_UI_OFF;
             return;
@@ -834,6 +861,20 @@ static void page_button(ui_ctx_t *c, int page, int btn, bool down)
             s.choice_open = 0u;
             break;
         }
+#ifdef MOTH_MODULES
+        if (page == SET_PAGE_SYSTEM && row->id == UI_SET_FW_UPDATE && c->shift) {
+            s.reset_confirm = 0u;
+            int enabled = clock_trial_enabled();
+            if (enabled < 0) {
+                ui_snprintf(s.fw_msg, sizeof s.fw_msg, "CHECK SD CARD");
+                s.fw_state = FW_UI_MSG;
+            } else {
+                s.clock_enable = !enabled;
+                s.fw_state = FW_UI_CLOCK;
+            }
+            break;
+        }
+#endif
         if (c->shift) {
             s.reset_confirm = 0u;
             row_reset(c, row);
@@ -912,6 +953,15 @@ static void page_draw(ui_ctx_t *c, int page)
     if (!c || !c->dl) return;
     page = page_clamp(page);
     if (page == SET_PAGE_SYSTEM && s.fw_state != FW_UI_OFF) {
+#ifdef MOTH_MODULES
+        if (s.fw_state == FW_UI_CLOCK) {
+            fw_draw_card(c, "OVERCLOCK", s.clock_enable ? "ENABLE 720 MHz?" : "DISABLE 720 MHz?",
+                         s.clock_enable ? "Every boot with this SD card" : "Restore normal boot clock",
+                         s.clock_enable ? "Crash, data loss or chip damage possible" : "Remove Moth/720MHZ.ON",
+                         "RELEASE SHIFT  PUSH REBOOT  FILL CANCEL");
+            return;
+        }
+#endif
         if (s.fw_state == FW_UI_PICK) {
             char title[32];
             for (int i = 0; i < (int)s.fw_count; i++) s.labels[i] = s.fw_names[i];
@@ -954,6 +1004,12 @@ static void page_draw(ui_ctx_t *c, int page)
             ui_snprintf(ctx, sizeof ctx, "MIDI // T%02d OUT/IN", c->track + 1);
         else
             ui_snprintf(ctx, sizeof ctx, "%s // %s", pg->title, pg->ctx);
+#ifdef MOTH_MODULES
+        if (page == SET_PAGE_SYSTEM) {
+            ui_snprintf(ctx, sizeof ctx, "SYSTEM // OC %s", clock_trial_status());
+            if (c->hl == 4) hint = "PUSH UPDATE  SHIFT+PUSH 720 MHz";
+        }
+#endif
         if (page == SET_PAGE_SYSTEM && s.reset_confirm &&
             s.reset_page == SET_PAGE_SYSTEM)
             hint = "FACTORY RESET ARMED  PUSH AGAIN";

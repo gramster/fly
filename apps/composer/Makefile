@@ -109,7 +109,7 @@ VPATH := . $(ROOT) $(ROOT)/engine $(ROOT)/engine/engines $(ROOT)/seq \
          $(ROOT)/ui $(ROOT)/ui/bt $(addprefix $(ROOT)/apps/composer/,$(COMPOSER_DIRS))
 
 ifeq ($(LP_IMX_FATFS),1)
-APP_SRC += $(ROOT)/apps/composer/core/app_modules.c $(ROOT)/apps/composer/plugins/psyn.c $(ROOT)/model/poly_patch.c $(ROOT)/model/preset_files.c
+APP_SRC += $(ROOT)/apps/composer/core/clock_trial.c $(ROOT)/apps/composer/core/app_modules.c $(ROOT)/apps/composer/plugins/psyn.c $(ROOT)/model/poly_patch.c $(ROOT)/model/preset_files.c
 endif
 APP_OBJ := $(patsubst $(ROOT)/%.c,$(LPB)/composer/%.o,$(APP_SRC))
 LP_IMX_OBJ := $(call lpobj,$(LP_IMX_SRC))
