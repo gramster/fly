@@ -60,9 +60,8 @@ After reboot, check for **FLY** on the splash screen. If FM or WT is silent, che
 
 ### Optional 720 MHz overclock
 
-Fly’s SD card switch has been tested successfully on a **Gen 2 Play (i.MX RT)**.
-Fly also supports the switch on Play+, where it has been tested in emulation.
-Stability under sustained load can vary between units.
+Fly’s SD card switch has been tested successfully on a **Gen 2 Play (i.MX RT)** and a Play+.
+Stability under sustained load may vary between units. That said, stock Play+ firmware runs at this speed.
 
 - **On a computer**, create an empty file named `/Moth/720MHZ.ON` on the card. Check that the filename has no extra `.txt` extension.
 - **On the device**, stop playback, press **SAVE** and wait for **SAVED**. In **SYSTEM**, use A/B to highlight **FW UPD**. Hold Shift and push the encoder, then release Shift. Push again to toggle the file and reboot, or press **FILL** to cancel.
