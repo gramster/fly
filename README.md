@@ -12,6 +12,8 @@ more powerful boards. Rather than constraining to the least common denominator,
 Fly was created to leverage this more powerful hardware, including support 
 for Polyend's synth engines.
 
+*Shameless unrelated plug: check out my multi-track song generator, [Flux](https://infinitescribble.com/flux). I think it's really cool.*
+
 ![Fly playing an eight-lane STEP pattern on the full PlayEmu Play RT panel](docs/fly-panel.png)
 
 [User manual](docs/MANUAL.md) · [Installation and recovery precautions](docs/IMX_RELEASE.md) · [Performance measurements](docs/PLAYBACK_PERFORMANCE.md)
